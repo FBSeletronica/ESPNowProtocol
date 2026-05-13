@@ -316,10 +316,6 @@ MotorCommand cmd = {100, 1};
 protocol.sendReliable(2, 1, (uint8_t*)&cmd, sizeof(cmd));
 ```
 
-## Version
-
-Current version: v1.2.0
-
 ## Roadmap
 - Peer event callbacks (online/offline)
 - Link metrics (packet loss, latency)

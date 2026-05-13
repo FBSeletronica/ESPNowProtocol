@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.2.1](https://github.com/FBSeletronica/ESPNowProtocol/compare/v1.2.0...v1.2.1) (2026-05-13)
+
+
+### Bug Fixes
+
+* remove Serial output from library internals — libraries must not write to Serial directly
+* `begin()`, `addPeer()` and `sendReliable()` now return `bool` so callers can detect failures
+* fix hardcoded peer limit in `network_monitor` example to use `ENP_MAX_PEERS`
+* fix Arduino Lint CI to use `--library-manager update` flag
+
+
 ## [1.2.0](https://github.com/FBSeletronica/ESPNowProtocol/compare/v1.1.0...v1.2.0) (2026-04-14)
 
 
