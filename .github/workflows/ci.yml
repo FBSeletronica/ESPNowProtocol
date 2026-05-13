@@ -21,7 +21,7 @@ jobs:
         run: echo "$HOME/bin" >> $GITHUB_PATH
 
       - name: Run Arduino Lint
-        run: arduino-lint --compliance strict --library-manager submit
+        run: arduino-lint --compliance strict --library-manager update
 
   build:
     runs-on: ubuntu-latest
