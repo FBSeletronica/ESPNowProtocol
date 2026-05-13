@@ -41,7 +41,7 @@ typedef void (*enp_receive_cb_t)(
 class ESPNowProtocol {
 public:
   // Initializes Wi-Fi in station mode and prepares ESP-NOW callbacks/peers.
-  void begin();
+  bool begin();
 
   // Processes retries, periodic HELLO/HEARTBEAT frames, and peer timeouts.
   void loop();
@@ -50,7 +50,7 @@ public:
   void setNodeId(uint8_t id);
 
   // Registers a peer using a logical node id and its ESP-NOW MAC address.
-  void addPeer(uint8_t id, const uint8_t *mac);
+  bool addPeer(uint8_t id, const uint8_t *mac);
 
   // Enables or disables broadcast-based peer discovery.
   void enableAutoDiscovery(bool enable);
@@ -59,7 +59,7 @@ public:
   void send(uint8_t dest, uint8_t id, const uint8_t *data, uint8_t len);
 
   // Queues a packet for ACK-based delivery with automatic retry.
-  void sendReliable(uint8_t dest, uint8_t id, const uint8_t *data, uint8_t len);
+  bool sendReliable(uint8_t dest, uint8_t id, const uint8_t *data, uint8_t len);
 
   // Registers the application callback invoked for incoming data packets.
   void onReceive(enp_receive_cb_t cb);

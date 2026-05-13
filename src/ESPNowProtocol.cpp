@@ -95,7 +95,7 @@ uint8_t ESPNowProtocol::getLinkQuality(uint8_t id)
 
 // --------------------------------------------------
 
-void ESPNowProtocol::begin()
+bool ESPNowProtocol::begin()
 {
   instance = this;
 
@@ -103,8 +103,7 @@ void ESPNowProtocol::begin()
 
   if (esp_now_init() != ESP_OK)
   {
-    Serial.println("[ENP] init failed");
-    return;
+    return false;
   }
 
   // Register the broadcast peer once so broadcast transmissions are allowed.
@@ -119,6 +118,8 @@ void ESPNowProtocol::begin()
   }
 
   esp_now_register_recv_cb(ESPNowProtocol::onReceiveInternal);
+
+  return true;
 }
 
 // --------------------------------------------------
@@ -130,9 +131,9 @@ void ESPNowProtocol::setNodeId(uint8_t id)
 
 // --------------------------------------------------
 
-void ESPNowProtocol::addPeer(uint8_t id, const uint8_t *mac)
+bool ESPNowProtocol::addPeer(uint8_t id, const uint8_t *mac)
 {
-  if (peerCount >= ENP_MAX_PEERS) return;
+  if (peerCount >= ENP_MAX_PEERS) return false;
 
   peers[peerCount].id = id;
   memcpy(peers[peerCount].mac, mac, 6);
@@ -149,6 +150,8 @@ void ESPNowProtocol::addPeer(uint8_t id, const uint8_t *mac)
   }
 
   peerCount++;
+
+  return true;
 }
 
 // --------------------------------------------------
@@ -258,9 +261,6 @@ void ESPNowProtocol::loop()
     if (peers[i].active && (millis() - peers[i].lastSeen > PEER_TIMEOUT))
     {
       peers[i].active = false;
-
-      Serial.print("[ENP] Peer offline: ");
-      Serial.println(peers[i].id);
     }
   }
 }
@@ -299,9 +299,9 @@ void ESPNowProtocol::send(uint8_t dest, uint8_t id, const uint8_t *data, uint8_t
 
 // --------------------------------------------------
 
-void ESPNowProtocol::sendReliable(uint8_t dest, uint8_t id, const uint8_t *data, uint8_t len)
+bool ESPNowProtocol::sendReliable(uint8_t dest, uint8_t id, const uint8_t *data, uint8_t len)
 {
-  if (len > ENP_MAX_PAYLOAD) return;
+  if (len > ENP_MAX_PAYLOAD) return false;
 
   enp_packet_t pkt = {};
 
@@ -316,6 +316,8 @@ void ESPNowProtocol::sendReliable(uint8_t dest, uint8_t id, const uint8_t *data,
   pkt.seq = seqCounter++;
 
   pushQueue(pkt);
+
+  return true;
 }
 
 // --------------------------------------------------
@@ -374,9 +376,6 @@ void ESPNowProtocol::onReceiveInternal(const esp_now_recv_info_t *info, const ui
       esp_now_add_peer(&peerInfo);
 
       instance->peerCount++;
-
-      Serial.print("[ENP] New peer: ");
-      Serial.println(pkt.src);
     }
   }
 

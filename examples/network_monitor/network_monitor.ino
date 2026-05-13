@@ -78,7 +78,7 @@ void loop()
   {
     Serial.println("\n--- Network Status ---");
 
-    for (int i = 0; i < 10; i++)
+    for (int i = 0; i < ENP_MAX_PEERS; i++)
     {
       int8_t rssi = protocol.getPeerRSSI(i);
       uint8_t quality = protocol.getLinkQuality(i);
