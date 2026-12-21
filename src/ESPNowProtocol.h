@@ -15,8 +15,18 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <esp_now.h>
+#include <esp_idf_version.h>
 
 #include "ESPNowTypes.h"
+
+// ESP-IDF 5.x (Arduino-ESP32 core 3.x) passes an esp_now_recv_info_t to the
+// receive callback, which also carries RSSI. ESP-IDF 4.x (core 2.x) only
+// passes the sender MAC address, so RSSI is not available there.
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 0)
+#define ENP_HAS_RECV_INFO 1
+#else
+#define ENP_HAS_RECV_INFO 0
+#endif
 
 #define ENP_MAX_PEERS 10
 
@@ -27,6 +37,9 @@ typedef struct {
   unsigned long lastSeen;
   bool active;
   int8_t rssi;
+  // Set when another device was seen using this node id with a different MAC.
+  bool collision;
+  uint8_t collisionMac[6];
 } enp_peer_t;
 
 // User callback signature for application payload reception.
@@ -36,6 +49,15 @@ typedef void (*enp_receive_cb_t)(
   const uint8_t *data,
   uint8_t len,
   int8_t rssi
+);
+
+// User callback invoked when two devices are seen using the same node id.
+// knownMac is the MAC already associated with the id (this device's own MAC
+// when the id is this node's own id) and otherMac is the conflicting one.
+typedef void (*enp_collision_cb_t)(
+  uint8_t id,
+  const uint8_t *knownMac,
+  const uint8_t *otherMac
 );
 
 class ESPNowProtocol {
@@ -52,7 +74,11 @@ public:
   // Registers a peer using a logical node id and its ESP-NOW MAC address.
   bool addPeer(uint8_t id, const uint8_t *mac);
 
-  // Enables or disables broadcast-based peer discovery.
+  // Enables or disables broadcast-based peer discovery. When enabled, this
+  // node periodically announces itself with HELLO frames and learns unknown
+  // nodes that announce themselves the same way. When disabled, only peers
+  // registered with addPeer() (or learned earlier) are tracked; heartbeats
+  // keep known peers alive but never add new ones.
   void enableAutoDiscovery(bool enable);
 
   // Sends a packet immediately without reliability tracking.
@@ -70,14 +96,44 @@ public:
   // Converts RSSI into a coarse percentage-based quality estimate.
   uint8_t getLinkQuality(uint8_t id);
 
+  // Returns true if any node id collision has been detected since the last
+  // clearCollisions() call, including a collision with this node's own id.
+  bool hasCollision();
+
+  // Returns true if more than one device was seen using the given peer id.
+  bool hasPeerCollision(uint8_t id);
+
+  // Returns true if another device was seen using this node's own id.
+  bool hasNodeIdCollision();
+
+  // Clears every collision flag so new collisions can be detected again.
+  void clearCollisions();
+
+  // Registers a callback invoked when a node id collision is first detected.
+  // It runs in the ESP-NOW receive context, so keep it short.
+  void onCollision(enp_collision_cb_t cb);
+
 private:
   // Static trampoline used by the ESP-NOW receive callback API.
+#if ENP_HAS_RECV_INFO
   static void onReceiveInternal(const esp_now_recv_info_t *info, const uint8_t *data, int len);
+#else
+  static void onReceiveInternal(const uint8_t *mac, const uint8_t *data, int len);
+#endif
+
+  // Shared receive handler used by both callback signatures.
+  void handleReceive(const uint8_t *srcMac, const uint8_t *data, int len, int8_t rssi);
+
+  // Flags a node id collision and notifies the user callback once.
+  void reportCollision(uint8_t id, const uint8_t *knownMac, const uint8_t *otherMac);
 
   uint8_t nodeId = 0;
   uint8_t seqCounter = 0;
 
   enp_receive_cb_t receiveCallback = nullptr;
+  enp_collision_cb_t collisionCallback = nullptr;
+
+  bool nodeIdCollision = false;
 
   // Tracks the packet currently waiting for an ACK.
   bool waitingAck = false;
@@ -116,4 +172,7 @@ private:
 
   // Looks up the ESP-NOW MAC address associated with a logical node id.
   const uint8_t* findPeerMac(uint8_t id);
+
+  // Registers a MAC address with ESP-NOW if it is not registered yet.
+  static void ensureEspNowPeer(const uint8_t *mac);
 };
