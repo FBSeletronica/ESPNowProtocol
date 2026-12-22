@@ -24,18 +24,16 @@ bool ESPNowProtocol::isQueueEmpty()
   return (!queueFull && (queueHead == queueTail));
 }
 
-void ESPNowProtocol::pushQueue(const enp_packet_t &pkt)
+bool ESPNowProtocol::pushQueue(const enp_packet_t &pkt)
 {
-  // Overwrite the oldest entry when the queue is already full.
-  queue[queueHead] = pkt;
+  if (queueFull) return false;
 
-  if (queueFull)
-  {
-    queueTail = (queueTail + 1) % QUEUE_SIZE;
-  }
+  queue[queueHead] = pkt;
 
   queueHead = (queueHead + 1) % QUEUE_SIZE;
   queueFull = (queueHead == queueTail);
+
+  return true;
 }
 
 bool ESPNowProtocol::popQueue(enp_packet_t &pkt)
@@ -52,16 +50,32 @@ bool ESPNowProtocol::popQueue(enp_packet_t &pkt)
 
 // --------------------------------------------------
 
-const uint8_t* ESPNowProtocol::findPeerMac(uint8_t id)
+bool ESPNowProtocol::findPeerMacLocked(uint8_t id, uint8_t *mac)
 {
+  if (id == 255)
+  {
+    memcpy(mac, broadcastMac, 6);
+    return true;
+  }
+
   for (int i = 0; i < peerCount; i++)
   {
     if (peers[i].id == id && peers[i].active)
     {
-      return peers[i].mac;
+      memcpy(mac, peers[i].mac, 6);
+      return true;
     }
   }
-  return nullptr;
+  return false;
+}
+
+bool ESPNowProtocol::findPeerMac(uint8_t id, uint8_t *mac)
+{
+  portENTER_CRITICAL(&stateMux);
+  bool found = findPeerMacLocked(id, mac);
+  portEXIT_CRITICAL(&stateMux);
+
+  return found;
 }
 
 // --------------------------------------------------
@@ -102,6 +116,10 @@ bool ESPNowProtocol::begin()
 {
   instance = this;
 
+  // Start from a random sequence number, so that packets sent right after a
+  // reboot are not mistaken for retransmissions of the ones sent before it.
+  seqCounter = (uint8_t)esp_random();
+
   WiFi.mode(WIFI_STA);
 
   if (esp_now_init() != ESP_OK)
@@ -136,20 +154,28 @@ void ESPNowProtocol::setNodeId(uint8_t id)
 
 bool ESPNowProtocol::addPeer(uint8_t id, const uint8_t *mac)
 {
-  if (peerCount >= ENP_MAX_PEERS) return false;
+  unsigned long now = millis();
+  bool added = false;
 
-  peers[peerCount] = {};
-  peers[peerCount].id = id;
-  memcpy(peers[peerCount].mac, mac, 6);
-  peers[peerCount].lastSeen = millis();
-  peers[peerCount].active = true;
-  peers[peerCount].rssi = 0;
+  portENTER_CRITICAL(&stateMux);
+  if (peerCount < ENP_MAX_PEERS)
+  {
+    enp_peer_t &peer = peers[peerCount];
 
-  ensureEspNowPeer(mac);
+    peer = {};
+    peer.id = id;
+    memcpy(peer.mac, mac, 6);
+    peer.lastSeen = now;
+    peer.active = true;
 
-  peerCount++;
+    peerCount++;
+    added = true;
+  }
+  portEXIT_CRITICAL(&stateMux);
 
-  return true;
+  if (added) ensureEspNowPeer(mac);
+
+  return added;
 }
 
 // --------------------------------------------------
@@ -163,65 +189,45 @@ void ESPNowProtocol::enableAutoDiscovery(bool enable)
 
 void ESPNowProtocol::loop()
 {
-  // Send the next queued reliable packet when no ACK is pending.
+  enp_packet_t pending;
+  bool transmit = false;
+  unsigned long now = millis();
+
+  portENTER_CRITICAL(&stateMux);
   if (!waitingAck)
   {
-    enp_packet_t pkt;
-
-    if (popQueue(pkt))
+    // Send the next queued reliable packet when no ACK is pending. The ACK can
+    // arrive before esp_now_send() returns, so start waiting for it first.
+    if (popQueue(lastPacket))
     {
-      lastPacket = pkt;
-
-      if (pkt.dest == 255)
-      {
-        esp_now_send(broadcastMac, (uint8_t *)&lastPacket, sizeof(lastPacket));
-      }
-      else
-      {
-        const uint8_t *mac = findPeerMac(pkt.dest);
-        if (mac)
-        {
-          esp_now_send(mac, (uint8_t *)&lastPacket, sizeof(lastPacket));
-        }
-      }
-
       pendingSeq = lastPacket.seq;
       waitingAck = true;
       retryCount = 0;
-      ackStartTime = millis();
+      transmit = true;
     }
   }
-
-  // Retry the last reliable packet if the ACK timeout elapsed.
-  if (waitingAck)
+  else if (now - ackStartTime > ACK_TIMEOUT)
   {
-    if (millis() - ackStartTime > ACK_TIMEOUT)
+    // Retry the last reliable packet if the ACK timeout elapsed.
+    if (retryCount < MAX_RETRIES)
     {
-      if (retryCount < MAX_RETRIES)
-      {
-        retryCount++;
-
-        if (lastPacket.dest == 255)
-        {
-          esp_now_send(broadcastMac, (uint8_t *)&lastPacket, sizeof(lastPacket));
-        }
-        else
-        {
-          const uint8_t *mac = findPeerMac(lastPacket.dest);
-          if (mac)
-          {
-            esp_now_send(mac, (uint8_t *)&lastPacket, sizeof(lastPacket));
-          }
-        }
-
-        ackStartTime = millis();
-      }
-      else
-      {
-        waitingAck = false;
-      }
+      retryCount++;
+      transmit = true;
+    }
+    else
+    {
+      waitingAck = false;
     }
   }
+
+  if (transmit)
+  {
+    ackStartTime = now;
+    pending = lastPacket;
+  }
+  portEXIT_CRITICAL(&stateMux);
+
+  if (transmit) transmitPending(pending);
 
   // Periodically announce this node so other devices can auto-discover it.
   if (autoDiscovery && millis() - lastHello > HELLO_INTERVAL)
@@ -253,14 +259,35 @@ void ESPNowProtocol::loop()
     lastHeartbeat = millis();
   }
 
-  // Mark peers as offline if no HELLO/HEARTBEAT was seen recently.
+  // Mark peers as offline if nothing was received from them recently.
+  portENTER_CRITICAL(&stateMux);
+  now = millis();
   for (int i = 0; i < peerCount; i++)
   {
-    if (peers[i].active && (millis() - peers[i].lastSeen > PEER_TIMEOUT))
+    if (peers[i].active && (now - peers[i].lastSeen > PEER_TIMEOUT))
     {
       peers[i].active = false;
     }
   }
+  portEXIT_CRITICAL(&stateMux);
+}
+
+// --------------------------------------------------
+
+void ESPNowProtocol::transmitPending(const enp_packet_t &pkt)
+{
+  uint8_t mac[6];
+
+  if (findPeerMac(pkt.dest, mac))
+  {
+    esp_now_send(mac, (const uint8_t *)&pkt, sizeof(pkt));
+    return;
+  }
+
+  // The peer went offline: drop the packet so it does not hold up the queue.
+  portENTER_CRITICAL(&stateMux);
+  waitingAck = false;
+  portEXIT_CRITICAL(&stateMux);
 }
 
 // --------------------------------------------------
@@ -279,19 +306,11 @@ void ESPNowProtocol::send(uint8_t dest, uint8_t id, const uint8_t *data, uint8_t
 
   memcpy(pkt.payload, data, len);
 
-  pkt.seq = seqCounter++;
-
-  if (dest == 255)
+  uint8_t mac[6];
+  if (findPeerMac(dest, mac))
   {
-    esp_now_send(broadcastMac, (uint8_t *)&pkt, sizeof(pkt));
-  }
-  else
-  {
-    const uint8_t *mac = findPeerMac(dest);
-    if (mac)
-    {
-      esp_now_send(mac, (uint8_t *)&pkt, sizeof(pkt));
-    }
+    pkt.seq = seqCounter++;
+    esp_now_send(mac, (uint8_t *)&pkt, sizeof(pkt));
   }
 }
 
@@ -311,11 +330,18 @@ bool ESPNowProtocol::sendReliable(uint8_t dest, uint8_t id, const uint8_t *data,
 
   memcpy(pkt.payload, data, len);
 
-  pkt.seq = seqCounter++;
+  // Only a queued packet uses up a sequence number. Otherwise, refused calls
+  // could wrap the counter and make a new packet look like a retransmission.
+  pkt.seq = seqCounter;
 
-  pushQueue(pkt);
+  uint8_t mac[6];
 
-  return true;
+  portENTER_CRITICAL(&stateMux);
+  bool queued = findPeerMacLocked(dest, mac) && pushQueue(pkt);
+  if (queued) seqCounter++;
+  portEXIT_CRITICAL(&stateMux);
+
+  return queued;
 }
 
 // --------------------------------------------------
@@ -352,17 +378,31 @@ void ESPNowProtocol::handleReceive(const uint8_t *srcMac, const uint8_t *data, i
   enp_packet_t pkt;
   memcpy(&pkt, data, sizeof(pkt));
 
+  // Ignore frames that do not come from this protocol or are malformed. The
+  // length is used by applications to copy the payload, so never trust it.
+  if (pkt.type < ENP_MSG_DATA || pkt.type > ENP_MSG_HEARTBEAT) return;
+  if (pkt.len > ENP_MAX_PAYLOAD) return;
+
   // Another device is using this node's own id. ESP-NOW does not deliver a
   // node's own transmissions back to it, so any such frame is a collision.
   if (pkt.src == nodeId)
   {
-    uint8_t ownMac[6];
-    WiFi.macAddress(ownMac);
-    reportCollision(nodeId, ownMac, srcMac);
+    reportOwnCollision(srcMac);
     return;
   }
 
-  // Look up the sender and check whether its MAC matches the known one.
+  // Only process packets addressed to this node or to the broadcast address.
+  bool forThisNode = (pkt.dest == nodeId || pkt.dest == 255);
+
+  unsigned long now = millis();
+  bool conflict = false;
+  bool notifyConflict = false;
+  bool registerMac = false;
+  bool replacedMac = false;
+  uint8_t knownMac[6];
+
+  portENTER_CRITICAL(&stateMux);
+
   int peerIndex = -1;
 
   for (int i = 0; i < peerCount; i++)
@@ -374,91 +414,137 @@ void ESPNowProtocol::handleReceive(const uint8_t *srcMac, const uint8_t *data, i
     }
   }
 
+  // Check whether the sender's MAC matches the known one.
   if (peerIndex >= 0 && memcmp(peers[peerIndex].mac, srcMac, 6) != 0)
   {
-    if (peers[peerIndex].active)
+    enp_peer_t &peer = peers[peerIndex];
+
+    memcpy(knownMac, peer.mac, 6);
+
+    if (peer.active)
     {
       // Two devices are online with the same node id. Keep the MAC already
       // known and flag the collision, but drop the conflicting frame.
-      reportCollision(pkt.src, peers[peerIndex].mac, srcMac);
-      return;
+      conflict = true;
+      notifyConflict = !peer.collision || memcmp(peer.collisionMac, srcMac, 6) != 0;
+      peer.collision = true;
+      memcpy(peer.collisionMac, srcMac, 6);
     }
-
-    // The previous device went offline: accept the new MAC for this id.
-    esp_now_del_peer(peers[peerIndex].mac);
-    memcpy(peers[peerIndex].mac, srcMac, 6);
-    ensureEspNowPeer(srcMac);
+    else
+    {
+      // The previous device went offline: accept the new MAC for this id.
+      memcpy(peer.mac, srcMac, 6);
+      replacedMac = true;
+      registerMac = true;
+    }
   }
 
-  // Only process packets addressed to this node or to the broadcast address.
-  if (pkt.dest != nodeId && pkt.dest != 255)
-    return;
-
-  // HELLO and HEARTBEAT frames refresh known peers. New peers are only
-  // learned from HELLO frames, and only while auto discovery is enabled.
-  if (pkt.type == ENP_MSG_HELLO || pkt.type == ENP_MSG_HEARTBEAT)
+  if (!conflict && forThisNode)
   {
     if (peerIndex >= 0)
     {
-      peers[peerIndex].lastSeen = millis();
+      // Any frame proves that a known peer is alive.
+      peers[peerIndex].lastSeen = now;
       peers[peerIndex].active = true;
       peers[peerIndex].rssi = rssi;
     }
     else if (pkt.type == ENP_MSG_HELLO && autoDiscovery && peerCount < ENP_MAX_PEERS)
     {
+      // New peers are only learned from HELLO frames, and only while auto
+      // discovery is enabled.
       enp_peer_t &peer = peers[peerCount];
 
       peer = {};
       peer.id = pkt.src;
       memcpy(peer.mac, srcMac, 6);
-      peer.lastSeen = millis();
+      peer.lastSeen = now;
       peer.active = true;
       peer.rssi = rssi;
 
-      ensureEspNowPeer(srcMac);
-
       peerCount++;
+      registerMac = true;
     }
-  }
 
-  // Every data packet is acknowledged with the received sequence number.
-  if (pkt.type == ENP_MSG_DATA)
-  {
-    enp_packet_t ack = {};
-
-    ack.type = ENP_MSG_ACK;
-    ack.src  = nodeId;
-    ack.dest = pkt.src;
-    ack.seq  = pkt.seq;
-
-    // The sender may not be a tracked peer (auto discovery disabled), so make
-    // sure ESP-NOW accepts a unicast to it before replying.
-    ensureEspNowPeer(srcMac);
-    esp_now_send(srcMac, (uint8_t *)&ack, sizeof(ack));
-
-    if (peerIndex >= 0)
-    {
-      peers[peerIndex].rssi = rssi;
-    }
-  }
-
-  // Clear the retry state when the expected ACK arrives.
-  if (pkt.type == ENP_MSG_ACK)
-  {
-    if (waitingAck && pkt.seq == pendingSeq)
+    // Clear the retry state when the expected ACK arrives. For a broadcast,
+    // the first ACK from any node is enough.
+    if (pkt.type == ENP_MSG_ACK && waitingAck && pkt.seq == pendingSeq &&
+        (lastPacket.dest == pkt.src || lastPacket.dest == 255))
     {
       waitingAck = false;
     }
   }
 
-  // Forward application payloads to the registered user callback.
-  if (pkt.type == ENP_MSG_DATA)
+  portEXIT_CRITICAL(&stateMux);
+
+  if (replacedMac) esp_now_del_peer(knownMac);
+  if (registerMac) ensureEspNowPeer(srcMac);
+
+  if (conflict)
   {
-    if (receiveCallback)
+    if (notifyConflict && collisionCallback)
     {
-      receiveCallback(pkt.src, pkt.id, pkt.payload, pkt.len, rssi);
+      collisionCallback(pkt.src, knownMac, srcMac);
+    }
+    return;
+  }
+
+  if (!forThisNode || pkt.type != ENP_MSG_DATA) return;
+
+  // Every data packet is acknowledged with the received sequence number, even
+  // a repeated one, because a repetition means the previous ACK was lost.
+  enp_packet_t ack = {};
+
+  ack.type = ENP_MSG_ACK;
+  ack.src  = nodeId;
+  ack.dest = pkt.src;
+  ack.seq  = pkt.seq;
+
+  // The sender may not be a tracked peer (auto discovery disabled), so make
+  // sure ESP-NOW accepts a unicast to it before replying.
+  ensureEspNowPeer(srcMac);
+  esp_now_send(srcMac, (uint8_t *)&ack, sizeof(ack));
+
+  if (isDuplicate(srcMac, pkt)) return;
+
+  // Forward application payloads to the registered user callback.
+  if (receiveCallback)
+  {
+    receiveCallback(pkt.src, pkt.id, pkt.payload, pkt.len, rssi);
+  }
+}
+
+// --------------------------------------------------
+
+bool ESPNowProtocol::isDuplicate(const uint8_t *srcMac, const enp_packet_t &pkt)
+{
+  unsigned long now = millis();
+
+  // A retransmission is identical to the original frame. Comparing all of it,
+  // not just the sequence number, keeps new packets safe when the 8-bit
+  // sequence number wraps around.
+  for (int i = 0; i < HISTORY_SIZE; i++)
+  {
+    enp_history_t &entry = history[i];
+
+    if (entry.used && now - entry.time <= HISTORY_TIMEOUT &&
+        memcmp(entry.mac, srcMac, 6) == 0 &&
+        memcmp(&entry.packet, &pkt, sizeof(pkt)) == 0)
+    {
+      entry.time = now;
+      return true;
     }
   }
+
+  enp_history_t &entry = history[historyNext];
+
+  memcpy(entry.mac, srcMac, 6);
+  entry.time = now;
+  entry.used = true;
+  entry.packet = pkt;
+
+  historyNext = (historyNext + 1) % HISTORY_SIZE;
+
+  return false;
 }
 
 // --------------------------------------------------
@@ -477,32 +563,18 @@ void ESPNowProtocol::ensureEspNowPeer(const uint8_t *mac)
 
 // --------------------------------------------------
 
-void ESPNowProtocol::reportCollision(uint8_t id, const uint8_t *knownMac, const uint8_t *otherMac)
+void ESPNowProtocol::reportOwnCollision(const uint8_t *otherMac)
 {
-  bool isNew = false;
-
-  if (id == nodeId)
-  {
-    isNew = !nodeIdCollision;
-    nodeIdCollision = true;
-  }
-  else
-  {
-    for (int i = 0; i < peerCount; i++)
-    {
-      if (peers[i].id == id)
-      {
-        isNew = !peers[i].collision || memcmp(peers[i].collisionMac, otherMac, 6) != 0;
-        peers[i].collision = true;
-        memcpy(peers[i].collisionMac, otherMac, 6);
-        break;
-      }
-    }
-  }
+  portENTER_CRITICAL(&stateMux);
+  bool isNew = !nodeIdCollision;
+  nodeIdCollision = true;
+  portEXIT_CRITICAL(&stateMux);
 
   if (isNew && collisionCallback)
   {
-    collisionCallback(id, knownMac, otherMac);
+    uint8_t ownMac[6];
+    WiFi.macAddress(ownMac);
+    collisionCallback(nodeId, ownMac, otherMac);
   }
 }
 
@@ -544,6 +616,7 @@ bool ESPNowProtocol::hasNodeIdCollision()
 
 void ESPNowProtocol::clearCollisions()
 {
+  portENTER_CRITICAL(&stateMux);
   nodeIdCollision = false;
 
   for (int i = 0; i < peerCount; i++)
@@ -551,6 +624,7 @@ void ESPNowProtocol::clearCollisions()
     peers[i].collision = false;
     memset(peers[i].collisionMac, 0, 6);
   }
+  portEXIT_CRITICAL(&stateMux);
 }
 
 // --------------------------------------------------

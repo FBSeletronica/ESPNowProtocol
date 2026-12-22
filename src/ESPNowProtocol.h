@@ -84,10 +84,15 @@ public:
   // Sends a packet immediately without reliability tracking.
   void send(uint8_t dest, uint8_t id, const uint8_t *data, uint8_t len);
 
-  // Queues a packet for ACK-based delivery with automatic retry.
+  // Queues a packet for ACK-based delivery with automatic retry. Returns false
+  // without queueing it when the payload is too long, the queue is full, or the
+  // destination is not a known online peer. A true result means the packet was
+  // queued, not that it was delivered.
   bool sendReliable(uint8_t dest, uint8_t id, const uint8_t *data, uint8_t len);
 
   // Registers the application callback invoked for incoming data packets.
+  // Retransmissions of a packet already delivered are not reported again.
+  // It runs in the ESP-NOW receive context, so keep it short.
   void onReceive(enp_receive_cb_t cb);
 
   // Returns the most recently observed RSSI for a peer.
@@ -124,8 +129,20 @@ private:
   // Shared receive handler used by both callback signatures.
   void handleReceive(const uint8_t *srcMac, const uint8_t *data, int len, int8_t rssi);
 
-  // Flags a node id collision and notifies the user callback once.
-  void reportCollision(uint8_t id, const uint8_t *knownMac, const uint8_t *otherMac);
+  // Flags this node's own id as used by another device and notifies once.
+  void reportOwnCollision(const uint8_t *otherMac);
+
+  // Returns true if this data packet was already received from the same device,
+  // remembering it otherwise. Only called from the ESP-NOW receive context.
+  bool isDuplicate(const uint8_t *srcMac, const enp_packet_t &pkt);
+
+  // Transmits the packet waiting for an ACK. Gives up on it when its
+  // destination is no longer reachable.
+  void transmitPending(const enp_packet_t &pkt);
+
+  // Protects the state shared by loop() and the ESP-NOW receive callback, which
+  // run in different tasks. Never held while calling ESP-NOW or user callbacks.
+  portMUX_TYPE stateMux = portMUX_INITIALIZER_UNLOCKED;
 
   uint8_t nodeId = 0;
   uint8_t seqCounter = 0;
@@ -154,6 +171,20 @@ private:
   uint8_t queueTail = 0;
   bool queueFull = false;
 
+  // Data packets received recently, used to recognize retransmissions.
+  typedef struct {
+    uint8_t mac[6];
+    unsigned long time;
+    bool used;
+    enp_packet_t packet;
+  } enp_history_t;
+
+  static const uint8_t HISTORY_SIZE = 16;
+  static const uint16_t HISTORY_TIMEOUT = 4000;
+
+  enp_history_t history[HISTORY_SIZE] = {};
+  uint8_t historyNext = 0;
+
   enp_peer_t peers[ENP_MAX_PEERS];
   uint8_t peerCount = 0;
 
@@ -167,11 +198,15 @@ private:
 
   // Ring-buffer helpers for reliable outbound traffic.
   bool isQueueEmpty();
-  void pushQueue(const enp_packet_t &pkt);
+  bool pushQueue(const enp_packet_t &pkt);
   bool popQueue(enp_packet_t &pkt);
 
-  // Looks up the ESP-NOW MAC address associated with a logical node id.
-  const uint8_t* findPeerMac(uint8_t id);
+  // Copies the ESP-NOW MAC address used to reach a logical node id (or the
+  // broadcast address). Returns false if the id is not a known online peer.
+  bool findPeerMac(uint8_t id, uint8_t *mac);
+
+  // Same lookup for callers that already hold stateMux.
+  bool findPeerMacLocked(uint8_t id, uint8_t *mac);
 
   // Registers a MAC address with ESP-NOW if it is not registered yet.
   static void ensureEspNowPeer(const uint8_t *mac);

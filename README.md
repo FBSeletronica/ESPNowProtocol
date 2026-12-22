@@ -235,6 +235,28 @@ Each packet contains:
 - payload → raw data (max 32 bytes)
 - seq → sequence number (reliability)
 
+## Reliable Delivery
+
+`sendReliable()` queues a packet, and `loop()` sends it and retries up to 3 times
+until the destination acknowledges it. The receiver delivers each packet to
+`onReceive()` only once, even when a lost ACK causes a retry.
+
+`sendReliable()` returns `false`, and does not queue the packet, when:
+
+- the payload is larger than 32 bytes
+- the queue already holds 5 packets
+- the destination is not a known online peer
+
+```cpp
+if (!protocol.sendReliable(2, 1, (uint8_t*)&value, sizeof(value)))
+{
+  // Not queued: try again later.
+}
+```
+
+`true` means the packet was queued, not that it was delivered. A broadcast is
+considered acknowledged when the first node replies.
+
 ## Auto Discovery
 
 Devices automatically discover each other using HELLO messages:
@@ -337,6 +359,7 @@ examples/
 - ⚠️ `protocol.loop()` must run continuously
 - Avoid long blocking delays
 - Maximum payload size: 32 bytes
+- `onReceive()` and `onCollision()` callbacks run in the Wi-Fi task: keep them short
 - Each device must have a unique nodeId
 
 
