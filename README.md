@@ -118,6 +118,7 @@ Low-latency, connectionless communication without Wi-Fi infrastructure.
 - Auto discovery (HELLO)
 - Heartbeat system
 - Peer timeout detection (offline detection)
+- Peer status callback (online or offline)
 - RSSI measurement per peer
 - Link quality estimation
 - Node id collision detection
@@ -352,6 +353,32 @@ for (int i = 0; protocol.getPeer(i, peer); i++)
 }
 ```
 
+To be told when a peer goes online or offline, register a status callback:
+```cpp
+void onPeerStatus(uint8_t id, const uint8_t *mac, bool online)
+{
+  Serial.print("Node ");
+  Serial.print(id);
+  Serial.println(online ? " online" : " offline");
+}
+
+protocol.onPeerStatus(onPeerStatus);
+```
+
+- `online` is `true` when the first frame arrives from a peer that was new or
+  offline.
+- `online` is `false` when nothing was received from the peer for 5 seconds. A
+  peer registered with `addPeer()` that never answers is reported as offline once.
+
+The callback runs inside `protocol.loop()`, not in the Wi-Fi task, so it can use
+`Serial` and call `sendReliable()`. It is not called when you remove a peer with
+`removePeer()`, nor when a node restarts in less than 5 seconds, because it was
+never considered offline.
+
+Until its first frame or timeout, a peer registered with `addPeer()` is listed as
+online by `getPeer()`, so that you can send to it right away. The callback waits
+until the status is really known.
+
 `getPeerCount()` returns how many peers are known, and `removePeer(id)` forgets
 one of them.
 
@@ -392,6 +419,7 @@ examples/
 ├── basic_sender
 ├── basic_receiver
 ├── delivery_status
+├── peer_status
 ├── addressing
 ├── broadcast
 ├── auto_discovery
@@ -401,6 +429,7 @@ examples/
 ## Recommended starting points
 - `basic_sender` / `basic_receiver` → minimal usage
 - `delivery_status` → know if each message was delivered or failed
+- `peer_status` → know when a node goes online or offline
 - `auto_discovery` → automatic network formation
 - `network_monitor` → full diagnostics (RSSI + peers)
 
@@ -425,7 +454,6 @@ protocol.sendReliable(2, 1, (uint8_t*)&cmd, sizeof(cmd));
 ```
 
 ## Roadmap
-- Peer event callbacks (online/offline)
 - Link metrics (packet loss, latency)
 - Automatic best-peer selection
 - Mesh routing (multi-hop)

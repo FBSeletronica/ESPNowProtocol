@@ -42,6 +42,12 @@ typedef struct {
   uint8_t collisionMac[6];
   // True when learned by auto discovery, false when registered with addPeer().
   bool discovered;
+  // True once a frame was received since the peer was added or last went
+  // offline. A peer registered with addPeer() starts active without it.
+  bool heard;
+  // Last status given to onPeerStatus(), if any. Used by the library.
+  bool statusReported;
+  bool reportedOnline;
 } enp_peer_t;
 
 // User callback signature for application payload reception.
@@ -73,6 +79,14 @@ typedef void (*enp_delivery_cb_t)(
   bool delivered
 );
 
+// User callback invoked when a known peer goes online or offline. mac is only
+// valid during the call.
+typedef void (*enp_peer_status_cb_t)(
+  uint8_t id,
+  const uint8_t *mac,
+  bool online
+);
+
 class ESPNowProtocol {
 public:
   // Initializes Wi-Fi in station mode and prepares ESP-NOW callbacks/peers.
@@ -101,6 +115,15 @@ public:
   // Returns false if there is no peer at that position. Positions can change
   // when peers are added or removed.
   bool getPeer(uint8_t index, enp_peer_t &peer);
+
+  // Registers a callback invoked when a known peer goes online or offline.
+  // online is true when the first frame arrives from the peer, and false when
+  // nothing was received from it for 5 seconds. A peer registered with addPeer()
+  // that never answers is reported as offline once. removePeer() reports
+  // nothing. A callback registered late gets the current status of each peer.
+  // It runs inside loop(), so it can use Serial and call any other method,
+  // except loop().
+  void onPeerStatus(enp_peer_status_cb_t cb);
 
   // Enables or disables broadcast-based peer discovery. When enabled, this
   // node periodically announces itself with HELLO frames and learns unknown
@@ -185,6 +208,9 @@ private:
   // Reports the outcome of the last reliable packet, if there is a new one.
   void notifyDelivery();
 
+  // Marks the peers that went silent as offline and reports status changes.
+  void updatePeerStatus();
+
   // Protects the state shared by loop() and the ESP-NOW receive callback, which
   // run in different tasks. Never held while calling ESP-NOW or user callbacks.
   portMUX_TYPE stateMux = portMUX_INITIALIZER_UNLOCKED;
@@ -195,6 +221,7 @@ private:
   enp_receive_cb_t receiveCallback = nullptr;
   enp_collision_cb_t collisionCallback = nullptr;
   enp_delivery_cb_t deliveryCallback = nullptr;
+  enp_peer_status_cb_t peerStatusCallback = nullptr;
 
   bool nodeIdCollision = false;
 

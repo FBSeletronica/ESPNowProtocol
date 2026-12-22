@@ -151,6 +151,7 @@ bool ESPNowProtocol::addPeer(uint8_t id, const uint8_t *mac)
   unsigned long now = millis();
   uint8_t oldMac[6];
   bool releaseMac = false;
+  enp_peer_t previous = {};
 
   portENTER_CRITICAL(&stateMux);
   int index = findPeerIndexLocked(id);
@@ -161,6 +162,9 @@ bool ESPNowProtocol::addPeer(uint8_t id, const uint8_t *mac)
     peer = &peers[index];
     memcpy(oldMac, peer->mac, 6);
     releaseMac = true;
+
+    // Adding the same device again must not report its status again.
+    if (memcmp(peer->mac, mac, 6) == 0) previous = *peer;
   }
   else
   {
@@ -174,6 +178,9 @@ bool ESPNowProtocol::addPeer(uint8_t id, const uint8_t *mac)
     memcpy(peer->mac, mac, 6);
     peer->lastSeen = now;
     peer->active = true;
+    peer->heard = previous.heard;
+    peer->statusReported = previous.statusReported;
+    peer->reportedOnline = previous.reportedOnline;
   }
   portEXIT_CRITICAL(&stateMux);
 
@@ -356,17 +363,49 @@ void ESPNowProtocol::loop()
     lastHeartbeat = millis();
   }
 
-  // Mark peers as offline if nothing was received from them recently.
-  portENTER_CRITICAL(&stateMux);
-  now = millis();
-  for (int i = 0; i < peerCount; i++)
+  updatePeerStatus();
+}
+
+// --------------------------------------------------
+
+void ESPNowProtocol::updatePeerStatus()
+{
+  // The lock is released for each callback, which can add or remove peers. A
+  // peer skipped because positions changed is handled by the next loop().
+  for (int i = 0; i < ENP_MAX_PEERS; i++)
   {
-    if (peers[i].active && (now - peers[i].lastSeen > PEER_TIMEOUT))
+    enp_peer_t peer;
+    bool changed = false;
+
+    portENTER_CRITICAL(&stateMux);
+    if (i < peerCount)
     {
-      peers[i].active = false;
+      enp_peer_t &entry = peers[i];
+
+      // Mark the peer as offline if nothing was received from it recently.
+      if (entry.active && millis() - entry.lastSeen > PEER_TIMEOUT)
+      {
+        entry.active = false;
+        entry.heard = false;
+      }
+
+      // A peer just added with addPeer() has no status to report until it is
+      // heard or times out.
+      bool statusKnown = entry.heard || !entry.active;
+
+      if (peerStatusCallback && statusKnown &&
+          (!entry.statusReported || entry.reportedOnline != entry.active))
+      {
+        entry.statusReported = true;
+        entry.reportedOnline = entry.active;
+        peer = entry;
+        changed = true;
+      }
     }
+    portEXIT_CRITICAL(&stateMux);
+
+    if (changed) peerStatusCallback(peer.id, peer.mac, peer.active);
   }
-  portEXIT_CRITICAL(&stateMux);
 }
 
 // --------------------------------------------------
@@ -485,6 +524,13 @@ void ESPNowProtocol::onDelivery(enp_delivery_cb_t cb)
 
 // --------------------------------------------------
 
+void ESPNowProtocol::onPeerStatus(enp_peer_status_cb_t cb)
+{
+  peerStatusCallback = cb;
+}
+
+// --------------------------------------------------
+
 #if ENP_HAS_RECV_INFO
 void ESPNowProtocol::onReceiveInternal(const esp_now_recv_info_t *info, const uint8_t *data, int len)
 {
@@ -569,6 +615,7 @@ void ESPNowProtocol::handleReceive(const uint8_t *srcMac, const uint8_t *data, i
       // Any frame proves that a known peer is alive.
       peers[peerIndex].lastSeen = now;
       peers[peerIndex].active = true;
+      peers[peerIndex].heard = true;
       peers[peerIndex].rssi = rssi;
     }
     else if (pkt.type == ENP_MSG_HELLO && autoDiscovery)
@@ -584,6 +631,7 @@ void ESPNowProtocol::handleReceive(const uint8_t *srcMac, const uint8_t *data, i
         memcpy(peer->mac, srcMac, 6);
         peer->lastSeen = now;
         peer->active = true;
+        peer->heard = true;
         peer->rssi = rssi;
         peer->discovered = true;
 
