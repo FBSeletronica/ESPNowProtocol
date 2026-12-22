@@ -26,7 +26,8 @@ void onDelivery(uint8_t dest, uint8_t id, const uint8_t *data, uint8_t len, bool
   Serial.print(delivered ? " delivered to node " : " NOT delivered to node ");
   Serial.println(dest);
 
-  // To insist on a failed message, send it again here:
+  // To insist on a failed message, send it again here. It goes to the end of
+  // the queue, and is refused if node 2 is already offline:
   // if (!delivered) protocol.sendReliable(dest, id, data, len);
 }
 

@@ -288,6 +288,10 @@ packet can be sent again. The callback runs inside `protocol.loop()`, not in the
 Wi-Fi task, so it can use `Serial` and call `sendReliable()`. It is not called for
 `send()`, nor when `sendReliable()` returns `false`.
 
+A packet sent again goes to the end of the queue, so it can arrive after newer
+ones. Check the result of `sendReliable()` in the callback too: it returns `false`
+once the peer is offline, and the packet is then lost unless you keep a copy.
+
 ## Auto Discovery
 
 Devices automatically discover each other using HELLO messages:
