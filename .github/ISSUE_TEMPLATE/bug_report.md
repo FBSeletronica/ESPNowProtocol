@@ -34,8 +34,8 @@ What actually happened?
 
 ## Environment
 
-* Board: (e.g., ESP32, ESP32-C3, ESP32-S2)
-* Arduino Core version:
+* Board: (e.g., ESP32, ESP32-S2, ESP32-S3, ESP32-C3, ESP32-C6)
+* Arduino-ESP32 core version:
 * Library version:
 * IDE / CLI version:
 

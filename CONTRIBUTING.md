@@ -15,17 +15,22 @@ Contributions are welcome! This project follows a simple and reliable workflow t
 
 ## Development Setup
 
-1. Clone your fork:
+1. Clone your fork, replacing `<your-username>`:
 
 ```
-git clone https://github.com/FBSeletronica/ESPNowProtocol.git
+git clone https://github.com/<your-username>/ESPNowProtocol.git
 cd ESPNowProtocol
 ```
 
 2. Make sure you have:
 
-* Arduino CLI installed
-* ESP32 core installed
+* [Arduino CLI](https://arduino.github.io/arduino-cli/latest/installation/)
+* [Arduino Lint](https://arduino.github.io/arduino-lint/latest/installation/)
+* The ESP32 core:
+
+```
+arduino-cli core install esp32:esp32 --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+```
 
 ---
 
@@ -33,7 +38,12 @@ cd ESPNowProtocol
 
 Before submitting a Pull Request:
 
-* Ensure all examples compile
+* Ensure all examples compile:
+
+```
+for d in examples/*; do arduino-cli compile --library . --fqbn esp32:esp32:esp32 "$d" || break; done
+```
+
 * Run the library tests. They run on your computer with a simulated ESP-NOW and need only `g++`, no board:
 
 ```
@@ -86,7 +96,7 @@ Only `feat` and `fix` should represent changes that may affect a release.
 * Keep PRs small and focused
 * Do not include unrelated changes
 * Ensure CI passes before requesting review
-* Update documentation if needed
+* Update the README, `keywords.txt` and the comments in `ESPNowProtocol.h` when the API changes
 
 ---
 
@@ -96,23 +106,7 @@ Releases are managed by the project maintainer.
 
 Contributors do **not** need to create tags or releases.
 
-When a new version is ready, the maintainer will:
-
-1. Update the version in `library.properties`
-2. Run Arduino Lint:
-
-```
-arduino-lint --compliance strict --library-manager update
-```
-
-3. Create a Git tag:
-
-```
-git tag v1.0.0
-git push origin v1.0.0
-```
-
-4. Create a release on GitHub (optional but recommended)
+The process is described in the [Release Checklist](./RELEASE_CHECKLIST.md).
 
 ---
 

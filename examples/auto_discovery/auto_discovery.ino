@@ -2,7 +2,8 @@
  * Example: auto_discovery
  *
  * Starts a node with a random logical id, enables automatic discovery, and
- * periodically broadcasts a text message so nearby nodes can detect it.
+ * periodically broadcasts a text message to the nearby nodes. Upload it to two or
+ * more boards.
  */
 
 #include <ESPNowProtocol.h>
@@ -65,7 +66,8 @@ void loop()
   // Keep the protocol state machine running.
   protocol.loop();
 
-  // Broadcast a message periodically so nearby nodes can discover this device.
+  // Broadcast a message periodically. Discovery does not depend on it: the
+  // library announces this node by itself.
   if (millis() - lastSend > 3000)
   {
     const char *msg = "Hello network";
