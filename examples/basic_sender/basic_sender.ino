@@ -24,15 +24,25 @@ void setup()
   protocol.addPeer(2, peer);
 }
 
+unsigned long lastSend = 0;
+
 void loop()
 {
   // Keep the protocol state machine running.
   protocol.loop();
 
-  int value = 42;
+  // Send once per second. Never use delay() here: protocol.loop() must keep
+  // running to retry packets on time.
+  if (millis() - lastSend > 1000)
+  {
+    lastSend = millis();
 
-  // Queue a reliable message addressed to node 2.
-  protocol.sendReliable(2, 1, (uint8_t*)&value, sizeof(value));
+    int value = 42;
 
-  delay(1000);
+    // Queue a reliable message addressed to node 2.
+    if (!protocol.sendReliable(2, 1, (uint8_t*)&value, sizeof(value)))
+    {
+      Serial.println("Not sent: node 2 is offline or the queue is full");
+    }
+  }
 }

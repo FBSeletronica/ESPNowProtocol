@@ -26,16 +26,22 @@ void setup()
   protocol.addPeer(3, peer2);
 }
 
+unsigned long lastSend = 0;
+
 void loop()
 {
   // Keep the protocol state machine running.
   protocol.loop();
 
-  const char *msg = "Broadcast";
+  // Send every 3 seconds without blocking protocol.loop().
+  if (millis() - lastSend > 3000)
+  {
+    lastSend = millis();
 
-  // Destination 255 means "send to all nodes".
-  Serial.println("Broadcasting...");
-  protocol.sendReliable(255, 1, (uint8_t*)msg, strlen(msg));
+    const char *msg = "Broadcast";
 
-  delay(3000);
+    // Destination 255 means "send to all nodes".
+    Serial.println("Broadcasting...");
+    protocol.sendReliable(255, 1, (uint8_t*)msg, strlen(msg));
+  }
 }
