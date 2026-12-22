@@ -332,9 +332,9 @@ the id is reassigned to the new MAC.
 
 ## Arduino-ESP32 Core Compatibility
 
-The library compiles with Arduino-ESP32 core 2.x (ESP-IDF 4.4) and 3.x
-(ESP-IDF 5.x). On core 2.x, ESP-NOW does not report RSSI, so RSSI values
-are 0 and link quality reads 0%.
+The library compiles with Arduino-ESP32 core 2.x (ESP-IDF 4.4), 3.x
+(ESP-IDF 5.x) and 4.x. On core 2.x, ESP-NOW does not report RSSI, so RSSI
+values are 0 and link quality reads 0%.
 
 ## Lifecycle Management
 
