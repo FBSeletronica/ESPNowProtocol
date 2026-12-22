@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.4.0](https://github.com/FBSeletronica/ESPNowProtocol/compare/v1.3.0...v1.4.0) (2026-12-22)
+
+Existing sketches keep working without changes. The packet format did not change: boards running 1.4.0 still talk to boards running 1.3.0 and 1.2.1.
+
+
+### Features
+
+* know whether each packet queued by `sendReliable()` was delivered or failed: `onDelivery()` and the `delivery_status` example ([#17](https://github.com/FBSeletronica/ESPNowProtocol/pull/17))
+* know when a peer goes online or offline: `onPeerStatus()` and the `peer_status` example ([#18](https://github.com/FBSeletronica/ESPNowProtocol/pull/18))
+* color the library's names in the Arduino IDE ([#16](https://github.com/FBSeletronica/ESPNowProtocol/pull/16))
+
+
+### Bug Fixes
+
+* `basic_sender`, `addressing` and `broadcast` examples no longer block `loop()` with `delay()`, which delayed retries and heartbeats ([#16](https://github.com/FBSeletronica/ESPNowProtocol/pull/16))
+
+
 ## [1.3.0](https://github.com/FBSeletronica/ESPNowProtocol/compare/v1.2.1...v1.3.0) (2026-12-22)
 
 The packet format did not change: boards running 1.3.0 still talk to boards running 1.2.1.
