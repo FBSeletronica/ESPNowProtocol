@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.5.0](https://github.com/FBSeletronica/ESPNowProtocol/compare/v1.4.0...v1.5.0) (2026-12-22)
+
+Existing sketches keep working without changes. Messages of up to 32 bytes use the same packet format as before: boards running 1.5.0 still talk to boards running 1.4.0, 1.3.0 and 1.2.1.
+
+
+### Behavior Changes
+
+* `sendReliable()` queues messages of 33 to 244 bytes, instead of returning `false`. A receiver that does not accept them never acknowledges them, so `onDelivery()` reports them as failed ([#20](https://github.com/FBSeletronica/ESPNowProtocol/pull/20))
+* the `ESPNowProtocol` object takes about 0.9 KB more RAM ([#20](https://github.com/FBSeletronica/ESPNowProtocol/pull/20))
+
+
+### Features
+
+* send messages of up to 244 bytes. Above 32 bytes, the receiver must run 1.5.0 or later and call `enableLargeMessages(true)`: see the `large_message` example ([#20](https://github.com/FBSeletronica/ESPNowProtocol/pull/20))
+
+
 ## [1.4.0](https://github.com/FBSeletronica/ESPNowProtocol/compare/v1.3.0...v1.4.0) (2026-12-22)
 
 Existing sketches keep working without changes. The packet format did not change: boards running 1.4.0 still talk to boards running 1.3.0 and 1.2.1.

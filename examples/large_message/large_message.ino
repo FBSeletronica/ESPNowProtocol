@@ -3,7 +3,7 @@
  *
  * Sends 60 sensor samples (128 bytes) in a single message and checks them on
  * arrival. Upload it to two boards, with NODE_ID 1 on one and 2 on the other.
- * Both boards need a library version that has enableLargeMessages().
+ * Both boards need version 1.5.0 or later of the library.
  */
 
 #include <ESPNowProtocol.h>
