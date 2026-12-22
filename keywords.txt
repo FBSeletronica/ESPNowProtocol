@@ -6,6 +6,7 @@ enp_peer_t	KEYWORD1
 enp_packet_t	KEYWORD1
 enp_receive_cb_t	KEYWORD1
 enp_collision_cb_t	KEYWORD1
+enp_delivery_cb_t	KEYWORD1
 
 # Methods
 begin	KEYWORD2
@@ -19,6 +20,7 @@ enableAutoDiscovery	KEYWORD2
 send	KEYWORD2
 sendReliable	KEYWORD2
 onReceive	KEYWORD2
+onDelivery	KEYWORD2
 getPeerRSSI	KEYWORD2
 getLinkQuality	KEYWORD2
 hasCollision	KEYWORD2
