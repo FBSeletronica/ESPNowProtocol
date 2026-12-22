@@ -1,5 +1,38 @@
 # Changelog
 
+## [1.3.0](https://github.com/FBSeletronica/ESPNowProtocol/compare/v1.2.1...v1.3.0) (2026-12-22)
+
+The packet format did not change: boards running 1.3.0 still talk to boards running 1.2.1.
+
+
+### Behavior Changes
+
+* nodes that do not call `enableAutoDiscovery(true)` no longer learn unknown nodes from heartbeats: enable auto discovery or register them with `addPeer()` ([#11](https://github.com/FBSeletronica/ESPNowProtocol/pull/11))
+* `sendReliable()` returns `false` when the queue is full, instead of dropping the oldest packet, and when the destination is not a known online peer ([#12](https://github.com/FBSeletronica/ESPNowProtocol/pull/12))
+* `addPeer()` with a known id updates its MAC address instead of adding a duplicate ([#13](https://github.com/FBSeletronica/ESPNowProtocol/pull/13))
+* `getLinkQuality()` returns 0 instead of 100 when no RSSI is known for the peer ([#11](https://github.com/FBSeletronica/ESPNowProtocol/pull/11))
+
+
+### Features
+
+* detect two devices using the same node id: `onCollision()`, `hasCollision()`, `hasPeerCollision()`, `hasNodeIdCollision()` and `clearCollisions()` ([#10](https://github.com/FBSeletronica/ESPNowProtocol/issues/10))
+* list and remove peers: `getPeerCount()`, `getPeer()` and `removePeer()` ([#13](https://github.com/FBSeletronica/ESPNowProtocol/pull/13))
+* when the peer table is full, a new node takes the place of the discovered peer that has been offline the longest ([#13](https://github.com/FBSeletronica/ESPNowProtocol/pull/13))
+
+
+### Bug Fixes
+
+* compile with Arduino-ESP32 core 2.x, where RSSI is not available and reads 0 ([#8](https://github.com/FBSeletronica/ESPNowProtocol/issues/8))
+* `enableAutoDiscovery()` now really turns discovery on and off ([#9](https://github.com/FBSeletronica/ESPNowProtocol/issues/9))
+* a lost ACK no longer delivers the same packet to `onReceive()` twice ([#12](https://github.com/FBSeletronica/ESPNowProtocol/pull/12))
+* ignore malformed frames, whose payload length could overflow a buffer in the sketch ([#12](https://github.com/FBSeletronica/ESPNowProtocol/pull/12))
+* accept an ACK only from the node the packet was sent to, and no longer miss a fast one ([#12](https://github.com/FBSeletronica/ESPNowProtocol/pull/12))
+* protect the state shared by `loop()` and the Wi-Fi task ([#12](https://github.com/FBSeletronica/ESPNowProtocol/pull/12))
+* a packet to an offline node no longer holds up the queue ([#12](https://github.com/FBSeletronica/ESPNowProtocol/pull/12))
+* any frame received from a known peer keeps it online ([#12](https://github.com/FBSeletronica/ESPNowProtocol/pull/12))
+* `network_monitor` example lists every known peer, not only ids 0 to 9 ([#13](https://github.com/FBSeletronica/ESPNowProtocol/pull/13))
+
+
 ## [1.2.1](https://github.com/FBSeletronica/ESPNowProtocol/compare/v1.2.0...v1.2.1) (2026-05-13)
 
 

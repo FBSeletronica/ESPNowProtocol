@@ -129,7 +129,7 @@ Low-latency, connectionless communication without Wi-Fi infrastructure.
 | ESP32     | ✅ Tested     |
 | ESP32-S2  | ✅ Tested     |
 | ESP32-C3  | ✅ Tested     |
-| ESP32-S3  | ⚠️ Untested   |
+| ESP32-S3  | ✅ Tested     |
 | ESP32-C6  | ⚠️ Untested   |
 
 ---
