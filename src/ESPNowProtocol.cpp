@@ -84,6 +84,9 @@ uint8_t ESPNowProtocol::getLinkQuality(uint8_t id)
 {
   int8_t rssi = getPeerRSSI(id);
 
+  // 0 means no RSSI is known for this peer yet (or the core cannot report it).
+  if (rssi == 0) return 0;
+
   if (rssi >= -50) return 100;
   if (rssi >= -60) return 80;
   if (rssi >= -70) return 60;
@@ -135,19 +138,14 @@ bool ESPNowProtocol::addPeer(uint8_t id, const uint8_t *mac)
 {
   if (peerCount >= ENP_MAX_PEERS) return false;
 
+  peers[peerCount] = {};
   peers[peerCount].id = id;
   memcpy(peers[peerCount].mac, mac, 6);
   peers[peerCount].lastSeen = millis();
   peers[peerCount].active = true;
   peers[peerCount].rssi = 0;
 
-  esp_now_peer_info_t peerInfo = {};
-  memcpy(peerInfo.peer_addr, mac, 6);
-
-  if (!esp_now_is_peer_exist(mac))
-  {
-    esp_now_add_peer(&peerInfo);
-  }
+  ensureEspNowPeer(mac);
 
   peerCount++;
 
@@ -329,53 +327,97 @@ void ESPNowProtocol::onReceive(enp_receive_cb_t cb)
 
 // --------------------------------------------------
 
+#if ENP_HAS_RECV_INFO
 void ESPNowProtocol::onReceiveInternal(const esp_now_recv_info_t *info, const uint8_t *data, int len)
 {
-  // Ignore truncated packets and callback invocations before begin().
-  if (len < sizeof(enp_packet_t)) return;
   if (!instance) return;
+  instance->handleReceive(info->src_addr, data, len, info->rx_ctrl->rssi);
+}
+#else
+void ESPNowProtocol::onReceiveInternal(const uint8_t *mac, const uint8_t *data, int len)
+{
+  // ESP-IDF 4.x does not report RSSI through the ESP-NOW receive callback.
+  if (!instance) return;
+  instance->handleReceive(mac, data, len, 0);
+}
+#endif
+
+// --------------------------------------------------
+
+void ESPNowProtocol::handleReceive(const uint8_t *srcMac, const uint8_t *data, int len, int8_t rssi)
+{
+  // Ignore truncated packets.
+  if (len < (int)sizeof(enp_packet_t)) return;
 
   enp_packet_t pkt;
   memcpy(&pkt, data, sizeof(pkt));
 
-  int8_t rssi = info->rx_ctrl->rssi;
-
-  // Only process packets addressed to this node or to the broadcast address.
-  if (pkt.dest != instance->nodeId && pkt.dest != 255)
-    return;
-
-  // HELLO and HEARTBEAT frames update or create peer state entries.
-  if (pkt.type == ENP_MSG_HELLO || pkt.type == ENP_MSG_HEARTBEAT)
+  // Another device is using this node's own id. ESP-NOW does not deliver a
+  // node's own transmissions back to it, so any such frame is a collision.
+  if (pkt.src == nodeId)
   {
-    if (pkt.src == instance->nodeId) return;
+    uint8_t ownMac[6];
+    WiFi.macAddress(ownMac);
+    reportCollision(nodeId, ownMac, srcMac);
+    return;
+  }
 
-    bool found = false;
+  // Look up the sender and check whether its MAC matches the known one.
+  int peerIndex = -1;
 
-    for (int i = 0; i < instance->peerCount; i++)
+  for (int i = 0; i < peerCount; i++)
+  {
+    if (peers[i].id == pkt.src)
     {
-      if (instance->peers[i].id == pkt.src)
-      {
-        instance->peers[i].lastSeen = millis();
-        instance->peers[i].active = true;
-        instance->peers[i].rssi = rssi;
-        found = true;
-        break;
-      }
+      peerIndex = i;
+      break;
+    }
+  }
+
+  if (peerIndex >= 0 && memcmp(peers[peerIndex].mac, srcMac, 6) != 0)
+  {
+    if (peers[peerIndex].active)
+    {
+      // Two devices are online with the same node id. Keep the MAC already
+      // known and flag the collision, but drop the conflicting frame.
+      reportCollision(pkt.src, peers[peerIndex].mac, srcMac);
+      return;
     }
 
-    if (!found && instance->peerCount < ENP_MAX_PEERS)
+    // The previous device went offline: accept the new MAC for this id.
+    esp_now_del_peer(peers[peerIndex].mac);
+    memcpy(peers[peerIndex].mac, srcMac, 6);
+    ensureEspNowPeer(srcMac);
+  }
+
+  // Only process packets addressed to this node or to the broadcast address.
+  if (pkt.dest != nodeId && pkt.dest != 255)
+    return;
+
+  // HELLO and HEARTBEAT frames refresh known peers. New peers are only
+  // learned from HELLO frames, and only while auto discovery is enabled.
+  if (pkt.type == ENP_MSG_HELLO || pkt.type == ENP_MSG_HEARTBEAT)
+  {
+    if (peerIndex >= 0)
     {
-      instance->peers[instance->peerCount].id = pkt.src;
-      memcpy(instance->peers[instance->peerCount].mac, info->src_addr, 6);
-      instance->peers[instance->peerCount].lastSeen = millis();
-      instance->peers[instance->peerCount].active = true;
-      instance->peers[instance->peerCount].rssi = rssi;
+      peers[peerIndex].lastSeen = millis();
+      peers[peerIndex].active = true;
+      peers[peerIndex].rssi = rssi;
+    }
+    else if (pkt.type == ENP_MSG_HELLO && autoDiscovery && peerCount < ENP_MAX_PEERS)
+    {
+      enp_peer_t &peer = peers[peerCount];
 
-      esp_now_peer_info_t peerInfo = {};
-      memcpy(peerInfo.peer_addr, info->src_addr, 6);
-      esp_now_add_peer(&peerInfo);
+      peer = {};
+      peer.id = pkt.src;
+      memcpy(peer.mac, srcMac, 6);
+      peer.lastSeen = millis();
+      peer.active = true;
+      peer.rssi = rssi;
 
-      instance->peerCount++;
+      ensureEspNowPeer(srcMac);
+
+      peerCount++;
     }
   }
 
@@ -385,31 +427,135 @@ void ESPNowProtocol::onReceiveInternal(const esp_now_recv_info_t *info, const ui
     enp_packet_t ack = {};
 
     ack.type = ENP_MSG_ACK;
-    ack.src  = instance->nodeId;
+    ack.src  = nodeId;
     ack.dest = pkt.src;
     ack.seq  = pkt.seq;
 
-    esp_now_send(info->src_addr, (uint8_t *)&ack, sizeof(ack));
+    // The sender may not be a tracked peer (auto discovery disabled), so make
+    // sure ESP-NOW accepts a unicast to it before replying.
+    ensureEspNowPeer(srcMac);
+    esp_now_send(srcMac, (uint8_t *)&ack, sizeof(ack));
+
+    if (peerIndex >= 0)
+    {
+      peers[peerIndex].rssi = rssi;
+    }
   }
 
   // Clear the retry state when the expected ACK arrives.
   if (pkt.type == ENP_MSG_ACK)
   {
-    if (instance->waitingAck)
+    if (waitingAck && pkt.seq == pendingSeq)
     {
-      if (pkt.seq == instance->pendingSeq)
-      {
-        instance->waitingAck = false;
-      }
+      waitingAck = false;
     }
   }
 
   // Forward application payloads to the registered user callback.
   if (pkt.type == ENP_MSG_DATA)
   {
-    if (instance->receiveCallback)
+    if (receiveCallback)
     {
-      instance->receiveCallback(pkt.src, pkt.id, pkt.payload, pkt.len, rssi);
+      receiveCallback(pkt.src, pkt.id, pkt.payload, pkt.len, rssi);
     }
   }
+}
+
+// --------------------------------------------------
+
+void ESPNowProtocol::ensureEspNowPeer(const uint8_t *mac)
+{
+  if (esp_now_is_peer_exist(mac)) return;
+
+  esp_now_peer_info_t peerInfo = {};
+  memcpy(peerInfo.peer_addr, mac, 6);
+  peerInfo.channel = 0;
+  peerInfo.encrypt = false;
+
+  esp_now_add_peer(&peerInfo);
+}
+
+// --------------------------------------------------
+
+void ESPNowProtocol::reportCollision(uint8_t id, const uint8_t *knownMac, const uint8_t *otherMac)
+{
+  bool isNew = false;
+
+  if (id == nodeId)
+  {
+    isNew = !nodeIdCollision;
+    nodeIdCollision = true;
+  }
+  else
+  {
+    for (int i = 0; i < peerCount; i++)
+    {
+      if (peers[i].id == id)
+      {
+        isNew = !peers[i].collision || memcmp(peers[i].collisionMac, otherMac, 6) != 0;
+        peers[i].collision = true;
+        memcpy(peers[i].collisionMac, otherMac, 6);
+        break;
+      }
+    }
+  }
+
+  if (isNew && collisionCallback)
+  {
+    collisionCallback(id, knownMac, otherMac);
+  }
+}
+
+// --------------------------------------------------
+
+bool ESPNowProtocol::hasCollision()
+{
+  if (nodeIdCollision) return true;
+
+  for (int i = 0; i < peerCount; i++)
+  {
+    if (peers[i].collision) return true;
+  }
+  return false;
+}
+
+// --------------------------------------------------
+
+bool ESPNowProtocol::hasPeerCollision(uint8_t id)
+{
+  for (int i = 0; i < peerCount; i++)
+  {
+    if (peers[i].id == id)
+    {
+      return peers[i].collision;
+    }
+  }
+  return false;
+}
+
+// --------------------------------------------------
+
+bool ESPNowProtocol::hasNodeIdCollision()
+{
+  return nodeIdCollision;
+}
+
+// --------------------------------------------------
+
+void ESPNowProtocol::clearCollisions()
+{
+  nodeIdCollision = false;
+
+  for (int i = 0; i < peerCount; i++)
+  {
+    peers[i].collision = false;
+    memset(peers[i].collisionMac, 0, 6);
+  }
+}
+
+// --------------------------------------------------
+
+void ESPNowProtocol::onCollision(enp_collision_cb_t cb)
+{
+  collisionCallback = cb;
 }

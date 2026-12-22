@@ -118,6 +118,7 @@ Low-latency, connectionless communication without Wi-Fi infrastructure.
 - Peer timeout detection (offline detection)
 - RSSI measurement per peer
 - Link quality estimation
+- Node id collision detection
 
 ---
 
@@ -240,6 +241,41 @@ Devices automatically discover each other using HELLO messages:
 ```cpp
 protocol.enableAutoDiscovery(true);
 ```
+
+With auto discovery enabled, a node broadcasts HELLO frames and adds unknown
+nodes that announce themselves with HELLO. With auto discovery disabled
+(the default), the node sends no HELLO and never adds unknown nodes: only peers
+registered with `addPeer()` are tracked. Heartbeats are always sent, but they
+only keep already known peers online; they never create new peers.
+
+## Node ID Collision Detection
+
+Each logical node id should belong to a single device. If two devices are seen
+using the same id (for example two "Car" boards paired with one remote, or two
+random ids that happen to match), the library flags a collision:
+```cpp
+void onCollision(uint8_t id, const uint8_t *knownMac, const uint8_t *otherMac)
+{
+  // Warn the user: more than one device is using this id.
+}
+
+protocol.onCollision(onCollision);
+
+if (protocol.hasCollision()) { /* any collision */ }
+if (protocol.hasPeerCollision(2)) { /* two devices use id 2 */ }
+if (protocol.hasNodeIdCollision()) { /* another device uses my own id */ }
+
+protocol.clearCollisions();
+```
+While both devices are online, frames from the conflicting MAC are ignored and
+the MAC learned first is kept. If the known device goes offline (peer timeout),
+the id is reassigned to the new MAC.
+
+## Arduino-ESP32 Core Compatibility
+
+The library compiles with Arduino-ESP32 core 2.x (ESP-IDF 4.4) and 3.x
+(ESP-IDF 5.x). On core 2.x, ESP-NOW does not report RSSI, so RSSI values
+are 0 and link quality reads 0%.
 
 ## Lifecycle Management
 

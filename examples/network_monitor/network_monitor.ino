@@ -31,6 +31,30 @@ void onData(uint8_t src, uint8_t id, const uint8_t *data, uint8_t len, int8_t rs
 
 // --------------------------------------------------
 
+void printMac(const uint8_t *mac)
+{
+  for (int i = 0; i < 6; i++)
+  {
+    if (mac[i] < 0x10) Serial.print('0');
+    Serial.print(mac[i], HEX);
+    if (i < 5) Serial.print(':');
+  }
+}
+
+void onCollision(uint8_t id, const uint8_t *knownMac, const uint8_t *otherMac)
+{
+  // Two devices are using the same node id (random ids can still collide).
+  Serial.print("[WARN] Node id collision on id ");
+  Serial.print(id);
+  Serial.print(": ");
+  printMac(knownMac);
+  Serial.print(" and ");
+  printMac(otherMac);
+  Serial.println();
+}
+
+// --------------------------------------------------
+
 void setup()
 {
   Serial.begin(115200);
@@ -51,6 +75,7 @@ void setup()
 
   protocol.enableAutoDiscovery(true);
   protocol.onReceive(onData);
+  protocol.onCollision(onCollision);
 }
 
 // --------------------------------------------------
@@ -95,6 +120,11 @@ void loop()
         Serial.print(quality);
         Serial.println("%");
       }
+    }
+
+    if (protocol.hasNodeIdCollision())
+    {
+      Serial.println("Another device is using this node id!");
     }
 
     Serial.println("----------------------");
