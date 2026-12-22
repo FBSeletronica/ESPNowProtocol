@@ -269,7 +269,7 @@ buffers used in your `onReceive()` callback. The sender needs no extra call.
 | Payload | Who can receive it |
 | ------- | ------------------ |
 | Up to 32 bytes | Every node, including the ones running older versions |
-| 33 to 244 bytes | Nodes with a version that has `enableLargeMessages()`, after enabling it |
+| 33 to 244 bytes | Nodes running 1.5.0 or later, after calling `enableLargeMessages(true)` |
 
 A node that does not accept large messages ignores them and sends no ACK, so
 `sendReliable()` retries and `onDelivery()` reports the message as failed.
