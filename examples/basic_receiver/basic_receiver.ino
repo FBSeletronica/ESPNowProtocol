@@ -37,7 +37,9 @@ void setup()
   protocol.begin();
   protocol.setNodeId(2);
 
-  // Write this address in the sketch of the sender.
+  // Write this address in the sketch of the sender. Right after begin(), Wi-Fi may
+  // still be starting and report an address made of zeros.
+  delay(100);
   Serial.print("MAC address: ");
   Serial.println(WiFi.macAddress());
 
