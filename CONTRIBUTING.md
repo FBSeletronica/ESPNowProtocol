@@ -34,6 +34,12 @@ cd ESPNowProtocol
 Before submitting a Pull Request:
 
 * Ensure all examples compile
+* Run the library tests. They run on your computer with a simulated ESP-NOW and need only `g++`, no board:
+
+```
+./extras/test/run.sh
+```
+
 * Run Arduino Lint:
 
 ```
@@ -46,8 +52,8 @@ arduino-lint --compliance strict --library-manager submit
 
 This project uses GitHub Actions for validation:
 
-* **Lint** runs on every commit
-* **Build** runs:
+* **Lint** and **Test** run on every commit
+* **Build** compiles all examples for the ESP32, S2, S3, C3 and C6 with cores 2.x, 3.x and the latest one. It runs:
 
   * On all Pull Requests
   * On commits containing `[build]` or `[ci]`
