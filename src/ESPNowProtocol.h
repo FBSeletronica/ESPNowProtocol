@@ -40,6 +40,8 @@ typedef struct {
   // Set when another device was seen using this node id with a different MAC.
   bool collision;
   uint8_t collisionMac[6];
+  // True when learned by auto discovery, false when registered with addPeer().
+  bool discovered;
 } enp_peer_t;
 
 // User callback signature for application payload reception.
@@ -71,14 +73,31 @@ public:
   // Sets the logical identifier used as packet source address.
   void setNodeId(uint8_t id);
 
-  // Registers a peer using a logical node id and its ESP-NOW MAC address.
+  // Registers a peer using a logical node id and its ESP-NOW MAC address. If
+  // the id is already registered, its MAC address is updated. Returns false
+  // when the peer table is full.
   bool addPeer(uint8_t id, const uint8_t *mac);
+
+  // Forgets a peer and frees its place in the peer table. Returns false if the
+  // id is not known. With auto discovery enabled, the peer is learned again if
+  // it keeps announcing itself.
+  bool removePeer(uint8_t id);
+
+  // Returns how many peers are known, online or offline.
+  uint8_t getPeerCount();
+
+  // Copies the peer at position index (0 to getPeerCount() - 1) into peer.
+  // Returns false if there is no peer at that position. Positions can change
+  // when peers are added or removed.
+  bool getPeer(uint8_t index, enp_peer_t &peer);
 
   // Enables or disables broadcast-based peer discovery. When enabled, this
   // node periodically announces itself with HELLO frames and learns unknown
   // nodes that announce themselves the same way. When disabled, only peers
   // registered with addPeer() (or learned earlier) are tracked; heartbeats
-  // keep known peers alive but never add new ones.
+  // keep known peers alive but never add new ones. When the peer table is
+  // full, a new node takes the place of the discovered peer that has been
+  // offline the longest. Peers registered with addPeer() are never replaced.
   void enableAutoDiscovery(bool enable);
 
   // Sends a packet immediately without reliability tracking.
@@ -207,6 +226,18 @@ private:
 
   // Same lookup for callers that already hold stateMux.
   bool findPeerMacLocked(uint8_t id, uint8_t *mac);
+
+  // Returns the position of a peer in the table, or -1. Needs stateMux held.
+  int findPeerIndexLocked(uint8_t id);
+
+  // Reserves a place in the peer table, replacing the discovered peer that has
+  // been offline the longest when the table is full. Returns nullptr if there
+  // is no place. When a peer is replaced, evicted is set and its MAC address is
+  // copied to evictedMac. Needs stateMux held.
+  enp_peer_t *allocatePeerLocked(uint8_t *evictedMac, bool &evicted);
+
+  // Removes a MAC address from ESP-NOW unless a known peer still uses it.
+  void releaseEspNowPeer(const uint8_t *mac);
 
   // Registers a MAC address with ESP-NOW if it is not registered yet.
   static void ensureEspNowPeer(const uint8_t *mac);

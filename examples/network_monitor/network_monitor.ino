@@ -103,23 +103,36 @@ void loop()
   {
     Serial.println("\n--- Network Status ---");
 
-    for (int i = 0; i < ENP_MAX_PEERS; i++)
+    // List every known peer, whatever its node id is.
+    enp_peer_t peer;
+
+    for (int i = 0; protocol.getPeer(i, peer); i++)
     {
-      int8_t rssi = protocol.getPeerRSSI(i);
-      uint8_t quality = protocol.getLinkQuality(i);
+      Serial.print("Peer ");
+      Serial.print(peer.id);
+      Serial.print(" | ");
+      printMac(peer.mac);
 
-      if (rssi != 0)
+      if (peer.active)
       {
-        Serial.print("Peer ");
-        Serial.print(i);
+        Serial.print(" | online | RSSI: ");
+        Serial.print(peer.rssi);
 
-        Serial.print(" | RSSI: ");
-        Serial.print(rssi);
-
-        Serial.print(" | Quality: ");
-        Serial.print(quality);
+        Serial.print(" dBm | Quality: ");
+        Serial.print(protocol.getLinkQuality(peer.id));
         Serial.println("%");
       }
+      else
+      {
+        Serial.print(" | offline, last seen ");
+        Serial.print((millis() - peer.lastSeen) / 1000);
+        Serial.println(" s ago");
+      }
+    }
+
+    if (protocol.getPeerCount() == 0)
+    {
+      Serial.println("No peers found yet");
     }
 
     if (protocol.hasNodeIdCollision())
