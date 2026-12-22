@@ -24,7 +24,7 @@ bool ESPNowProtocol::isQueueEmpty()
   return (!queueFull && (queueHead == queueTail));
 }
 
-bool ESPNowProtocol::pushQueue(const enp_packet_t &pkt)
+bool ESPNowProtocol::pushQueue(const enp_large_packet_t &pkt)
 {
   if (queueFull) return false;
 
@@ -36,7 +36,7 @@ bool ESPNowProtocol::pushQueue(const enp_packet_t &pkt)
   return true;
 }
 
-bool ESPNowProtocol::popQueue(enp_packet_t &pkt)
+bool ESPNowProtocol::popQueue(enp_large_packet_t &pkt)
 {
   if (isQueueEmpty()) return false;
 
@@ -287,12 +287,19 @@ void ESPNowProtocol::enableAutoDiscovery(bool enable)
 
 // --------------------------------------------------
 
+void ESPNowProtocol::enableLargeMessages(bool enable)
+{
+  largeMessages = enable;
+}
+
+// --------------------------------------------------
+
 void ESPNowProtocol::loop()
 {
   // Report the last outcome first, so that the next packet can be sent below.
   notifyDelivery();
 
-  enp_packet_t pending;
+  enp_large_packet_t pending;
   bool transmit = false;
   unsigned long now = millis();
 
@@ -410,13 +417,38 @@ void ESPNowProtocol::updatePeerStatus()
 
 // --------------------------------------------------
 
-void ESPNowProtocol::transmitPending(const enp_packet_t &pkt)
+void ESPNowProtocol::transmitData(const uint8_t *mac, const enp_large_packet_t &pkt)
+{
+  if (pkt.type == ENP_MSG_DATA_LARGE)
+  {
+    size_t headerSize = sizeof(pkt) - sizeof(pkt.payload);
+    esp_now_send(mac, (const uint8_t *)&pkt, headerSize + pkt.len);
+    return;
+  }
+
+  enp_packet_t frame = {};
+
+  frame.type = pkt.type;
+  frame.src  = pkt.src;
+  frame.dest = pkt.dest;
+  frame.id   = pkt.id;
+  frame.len  = pkt.len;
+  frame.seq  = pkt.seq;
+
+  memcpy(frame.payload, pkt.payload, pkt.len);
+
+  esp_now_send(mac, (const uint8_t *)&frame, sizeof(frame));
+}
+
+// --------------------------------------------------
+
+void ESPNowProtocol::transmitPending(const enp_large_packet_t &pkt)
 {
   uint8_t mac[6];
 
   if (findPeerMac(pkt.dest, mac))
   {
-    esp_now_send(mac, (const uint8_t *)&pkt, sizeof(pkt));
+    transmitData(mac, pkt);
     return;
   }
 
@@ -439,7 +471,7 @@ void ESPNowProtocol::finishPendingLocked(bool delivered)
 
 void ESPNowProtocol::notifyDelivery()
 {
-  enp_packet_t pkt;
+  enp_large_packet_t pkt;
 
   portENTER_CRITICAL(&stateMux);
   bool done = deliveryDone;
@@ -458,11 +490,11 @@ void ESPNowProtocol::notifyDelivery()
 
 void ESPNowProtocol::send(uint8_t dest, uint8_t id, const uint8_t *data, uint8_t len)
 {
-  if (len > ENP_MAX_PAYLOAD) return;
+  if (len > ENP_MAX_LARGE_PAYLOAD) return;
 
-  enp_packet_t pkt = {};
+  enp_large_packet_t pkt = {};
 
-  pkt.type = ENP_MSG_DATA;
+  pkt.type = (len > ENP_MAX_PAYLOAD) ? ENP_MSG_DATA_LARGE : ENP_MSG_DATA;
   pkt.src  = nodeId;
   pkt.dest = dest;
   pkt.id   = id;
@@ -474,7 +506,7 @@ void ESPNowProtocol::send(uint8_t dest, uint8_t id, const uint8_t *data, uint8_t
   if (findPeerMac(dest, mac))
   {
     pkt.seq = seqCounter++;
-    esp_now_send(mac, (uint8_t *)&pkt, sizeof(pkt));
+    transmitData(mac, pkt);
   }
 }
 
@@ -482,11 +514,11 @@ void ESPNowProtocol::send(uint8_t dest, uint8_t id, const uint8_t *data, uint8_t
 
 bool ESPNowProtocol::sendReliable(uint8_t dest, uint8_t id, const uint8_t *data, uint8_t len)
 {
-  if (len > ENP_MAX_PAYLOAD) return false;
+  if (len > ENP_MAX_LARGE_PAYLOAD) return false;
 
-  enp_packet_t pkt = {};
+  enp_large_packet_t pkt = {};
 
-  pkt.type = ENP_MSG_DATA;
+  pkt.type = (len > ENP_MAX_PAYLOAD) ? ENP_MSG_DATA_LARGE : ENP_MSG_DATA;
   pkt.src  = nodeId;
   pkt.dest = dest;
   pkt.id   = id;
@@ -548,18 +580,43 @@ void ESPNowProtocol::onReceiveInternal(const uint8_t *mac, const uint8_t *data, 
 
 // --------------------------------------------------
 
-void ESPNowProtocol::handleReceive(const uint8_t *srcMac, const uint8_t *data, int len, int8_t rssi)
+bool ESPNowProtocol::parseFrame(const uint8_t *data, int len, enp_frame_t &frame)
 {
-  // Ignore truncated packets.
-  if (len < (int)sizeof(enp_packet_t)) return;
-
-  enp_packet_t pkt;
-  memcpy(&pkt, data, sizeof(pkt));
+  // Ignore truncated packets. A large message is always longer than this.
+  if (len < (int)sizeof(enp_packet_t)) return false;
 
   // Ignore frames that do not come from this protocol or are malformed. The
   // length is used by applications to copy the payload, so never trust it.
-  if (pkt.type < ENP_MSG_DATA || pkt.type > ENP_MSG_HEARTBEAT) return;
-  if (pkt.len > ENP_MAX_PAYLOAD) return;
+  if (data[0] == ENP_MSG_DATA_LARGE)
+  {
+    const enp_large_packet_t *pkt = (const enp_large_packet_t *)data;
+    int headerSize = sizeof(*pkt) - sizeof(pkt->payload);
+
+    if (pkt->len <= ENP_MAX_PAYLOAD || pkt->len > ENP_MAX_LARGE_PAYLOAD) return false;
+    if (len != headerSize + pkt->len) return false;
+
+    frame = {pkt->type, pkt->src, pkt->dest, pkt->id, pkt->len, pkt->seq, pkt->payload};
+    return true;
+  }
+
+  const enp_packet_t *pkt = (const enp_packet_t *)data;
+
+  if (pkt->type < ENP_MSG_DATA || pkt->type > ENP_MSG_HEARTBEAT) return false;
+  if (pkt->len > ENP_MAX_PAYLOAD) return false;
+
+  frame = {pkt->type, pkt->src, pkt->dest, pkt->id, pkt->len, pkt->seq, pkt->payload};
+  return true;
+}
+
+// --------------------------------------------------
+
+void ESPNowProtocol::handleReceive(const uint8_t *srcMac, const uint8_t *data, int len, int8_t rssi)
+{
+  enp_frame_t pkt;
+  if (!parseFrame(data, len, pkt)) return;
+
+  // Without an ACK, the sender knows that a large message was not accepted.
+  if (pkt.type == ENP_MSG_DATA_LARGE && !largeMessages) return;
 
   // Another device is using this node's own id. ESP-NOW does not deliver a
   // node's own transmissions back to it, so any such frame is a collision.
@@ -662,7 +719,8 @@ void ESPNowProtocol::handleReceive(const uint8_t *srcMac, const uint8_t *data, i
     return;
   }
 
-  if (!forThisNode || pkt.type != ENP_MSG_DATA) return;
+  bool isData = (pkt.type == ENP_MSG_DATA || pkt.type == ENP_MSG_DATA_LARGE);
+  if (!forThisNode || !isData) return;
 
   // Every data packet is acknowledged with the received sequence number, even
   // a repeated one, because a repetition means the previous ACK was lost.
@@ -689,9 +747,16 @@ void ESPNowProtocol::handleReceive(const uint8_t *srcMac, const uint8_t *data, i
 
 // --------------------------------------------------
 
-bool ESPNowProtocol::isDuplicate(const uint8_t *srcMac, const enp_packet_t &pkt)
+bool ESPNowProtocol::isDuplicate(const uint8_t *srcMac, const enp_frame_t &pkt)
 {
   unsigned long now = millis();
+
+  // FNV-1a hash of the payload.
+  uint32_t payloadHash = 2166136261u;
+  for (int i = 0; i < pkt.len; i++)
+  {
+    payloadHash = (payloadHash ^ pkt.payload[i]) * 16777619u;
+  }
 
   // A retransmission is identical to the original frame. Comparing all of it,
   // not just the sequence number, keeps new packets safe when the 8-bit
@@ -702,7 +767,10 @@ bool ESPNowProtocol::isDuplicate(const uint8_t *srcMac, const enp_packet_t &pkt)
 
     if (entry.used && now - entry.time <= HISTORY_TIMEOUT &&
         memcmp(entry.mac, srcMac, 6) == 0 &&
-        memcmp(&entry.packet, &pkt, sizeof(pkt)) == 0)
+        entry.type == pkt.type && entry.src == pkt.src &&
+        entry.dest == pkt.dest && entry.id == pkt.id &&
+        entry.len == pkt.len && entry.seq == pkt.seq &&
+        entry.payloadHash == payloadHash)
     {
       entry.time = now;
       return true;
@@ -714,7 +782,13 @@ bool ESPNowProtocol::isDuplicate(const uint8_t *srcMac, const enp_packet_t &pkt)
   memcpy(entry.mac, srcMac, 6);
   entry.time = now;
   entry.used = true;
-  entry.packet = pkt;
+  entry.type = pkt.type;
+  entry.src = pkt.src;
+  entry.dest = pkt.dest;
+  entry.id = pkt.id;
+  entry.len = pkt.len;
+  entry.seq = pkt.seq;
+  entry.payloadHash = payloadHash;
 
   historyNext = (historyNext + 1) % HISTORY_SIZE;
 
