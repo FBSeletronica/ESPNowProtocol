@@ -134,13 +134,23 @@ public:
   // offline the longest. Peers registered with addPeer() are never replaced.
   void enableAutoDiscovery(bool enable);
 
-  // Sends a packet immediately without reliability tracking.
+  // Accepts or ignores incoming messages larger than ENP_MAX_PAYLOAD (32 bytes).
+  // They are ignored by default, because a sketch written for 32 bytes may copy
+  // them into a buffer that is too small. When enabled, onReceive() can get up
+  // to ENP_MAX_LARGE_PAYLOAD (244) bytes. Only the receiver needs this call.
+  void enableLargeMessages(bool enable);
+
+  // Sends a packet immediately without reliability tracking. The payload can
+  // have up to ENP_MAX_LARGE_PAYLOAD bytes. Above ENP_MAX_PAYLOAD, it only
+  // reaches nodes that called enableLargeMessages(true).
   void send(uint8_t dest, uint8_t id, const uint8_t *data, uint8_t len);
 
   // Queues a packet for ACK-based delivery with automatic retry. Returns false
   // without queueing it when the payload is too long, the queue is full, or the
   // destination is not a known online peer. A true result means the packet was
-  // queued, not that it was delivered: use onDelivery() to know that.
+  // queued, not that it was delivered: use onDelivery() to know that. The
+  // payload limits are the ones of send(). A node that does not accept large
+  // messages never acknowledges them, so they are reported as not delivered.
   bool sendReliable(uint8_t dest, uint8_t id, const uint8_t *data, uint8_t len);
 
   // Registers a callback invoked once for each packet queued by sendReliable(),
@@ -193,13 +203,32 @@ private:
   // Flags this node's own id as used by another device and notifies once.
   void reportOwnCollision(const uint8_t *otherMac);
 
+  // A received frame. payload points into the buffer given by ESP-NOW.
+  typedef struct {
+    uint8_t type;
+    uint8_t src;
+    uint8_t dest;
+    uint8_t id;
+    uint8_t len;
+    uint8_t seq;
+    const uint8_t *payload;
+  } enp_frame_t;
+
+  // Reads a received frame. Returns false if it is malformed or does not come
+  // from this protocol.
+  static bool parseFrame(const uint8_t *data, int len, enp_frame_t &frame);
+
+  // Transmits a data packet, in the original format whenever it fits so that
+  // older versions can receive it.
+  static void transmitData(const uint8_t *mac, const enp_large_packet_t &pkt);
+
   // Returns true if this data packet was already received from the same device,
   // remembering it otherwise. Only called from the ESP-NOW receive context.
-  bool isDuplicate(const uint8_t *srcMac, const enp_packet_t &pkt);
+  bool isDuplicate(const uint8_t *srcMac, const enp_frame_t &pkt);
 
   // Transmits the packet waiting for an ACK. Gives up on it when its
   // destination is no longer reachable.
-  void transmitPending(const enp_packet_t &pkt);
+  void transmitPending(const enp_large_packet_t &pkt);
 
   // Ends the wait for an ACK and keeps the outcome for notifyDelivery(). Needs
   // stateMux held.
@@ -235,25 +264,32 @@ private:
   bool deliveryDone = false;
   bool deliveryResult = false;
 
-  enp_packet_t lastPacket;
+  enp_large_packet_t lastPacket;
 
   static const uint8_t MAX_RETRIES = 3;
   static const uint16_t ACK_TIMEOUT = 100;
 
   static const uint8_t QUEUE_SIZE = 5;
 
-  enp_packet_t queue[QUEUE_SIZE];
+  enp_large_packet_t queue[QUEUE_SIZE];
 
   uint8_t queueHead = 0;
   uint8_t queueTail = 0;
   bool queueFull = false;
 
-  // Data packets received recently, used to recognize retransmissions.
+  // Data packets received recently, used to recognize retransmissions. A hash
+  // stands for the payload to save memory.
   typedef struct {
     uint8_t mac[6];
     unsigned long time;
     bool used;
-    enp_packet_t packet;
+    uint8_t type;
+    uint8_t src;
+    uint8_t dest;
+    uint8_t id;
+    uint8_t len;
+    uint8_t seq;
+    uint32_t payloadHash;
   } enp_history_t;
 
   static const uint8_t HISTORY_SIZE = 16;
@@ -265,6 +301,8 @@ private:
   enp_peer_t peers[ENP_MAX_PEERS];
   uint8_t peerCount = 0;
 
+  bool largeMessages = false;
+
   bool autoDiscovery = false;
   unsigned long lastHello = 0;
   static const uint16_t HELLO_INTERVAL = 3000;
@@ -275,8 +313,8 @@ private:
 
   // Ring-buffer helpers for reliable outbound traffic.
   bool isQueueEmpty();
-  bool pushQueue(const enp_packet_t &pkt);
-  bool popQueue(enp_packet_t &pkt);
+  bool pushQueue(const enp_large_packet_t &pkt);
+  bool popQueue(enp_large_packet_t &pkt);
 
   // Copies the ESP-NOW MAC address used to reach a logical node id (or the
   // broadcast address). Returns false if the id is not a known online peer.

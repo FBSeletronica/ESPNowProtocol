@@ -19,6 +19,9 @@ typedef std::array<uint8_t, 6> Mac;
 
 struct SentFrame {
   Mac mac;
+  std::vector<uint8_t> bytes;
+  // The same frame in the original format. For a large message, the payload is
+  // cut to fit.
   enp_packet_t packet;
 };
 
@@ -65,11 +68,14 @@ bool esp_now_is_peer_exist(const uint8_t *mac) { return espNowPeers.count(toMac(
 esp_err_t esp_now_send(const uint8_t *mac, const uint8_t *data, int len)
 {
   checkNotCritical();
-  if (!esp_now_is_peer_exist(mac) || len != (int)sizeof(enp_packet_t)) return ESP_FAIL;
+  if (!esp_now_is_peer_exist(mac) || len <= 0 || len > 250) return ESP_FAIL;
 
   SentFrame frame;
   frame.mac = toMac(mac);
+  frame.bytes.assign(data, data + len);
+  if (len < (int)sizeof(frame.packet)) abort();
   memcpy(&frame.packet, data, sizeof(frame.packet));
+  if (data[0] == ENP_MSG_DATA_LARGE) frame.packet.seq = data[5];
   sent.push_back(frame);
 
   if (onTransmit) onTransmit(frame.packet);
@@ -87,6 +93,7 @@ static const uint8_t DATA[4] = {1, 2, 3, 4};
 
 static int failures = 0;
 static int received;
+static std::vector<uint8_t> lastReceived;
 static int collisions;
 
 #define CHECK(condition)                                               \
@@ -97,9 +104,10 @@ static int collisions;
     }                                                                  \
   } while (0)
 
-static void onData(uint8_t, uint8_t, const uint8_t *, uint8_t, int8_t)
+static void onData(uint8_t, uint8_t, const uint8_t *data, uint8_t len, int8_t)
 {
   checkNotCritical();
+  lastReceived.assign(data, data + len);
   received++;
 }
 
@@ -145,6 +153,18 @@ static void onCollision(uint8_t, const uint8_t *, const uint8_t *)
 // Every simulated node has a MAC address derived from its node id.
 static Mac macOf(uint8_t id) { return Mac{id, 1, 1, 1, 1, 1}; }
 
+static void receiveBytes(const Mac &mac, const std::vector<uint8_t> &bytes)
+{
+  Mac source = mac;
+#if ENP_HAS_RECV_INFO
+  wifi_pkt_rx_ctrl_t control = {-40};
+  esp_now_recv_info_t info = {source.data(), nullptr, &control};
+  receiveCb(&info, bytes.data(), (int)bytes.size());
+#else
+  receiveCb(source.data(), bytes.data(), (int)bytes.size());
+#endif
+}
+
 static void receiveFrom(const Mac &mac, uint8_t type, uint8_t src, uint8_t dest, uint8_t seq,
                         uint8_t len = sizeof(DATA))
 {
@@ -155,14 +175,8 @@ static void receiveFrom(const Mac &mac, uint8_t type, uint8_t src, uint8_t dest,
   packet.seq = seq;
   packet.len = len;
 
-  Mac source = mac;
-#if ENP_HAS_RECV_INFO
-  wifi_pkt_rx_ctrl_t control = {-40};
-  esp_now_recv_info_t info = {source.data(), nullptr, &control};
-  receiveCb(&info, (const uint8_t *)&packet, sizeof(packet));
-#else
-  receiveCb(source.data(), (const uint8_t *)&packet, sizeof(packet));
-#endif
+  const uint8_t *bytes = (const uint8_t *)&packet;
+  receiveBytes(mac, std::vector<uint8_t>(bytes, bytes + sizeof(packet)));
 }
 
 static void receive(uint8_t type, uint8_t src, uint8_t dest, uint8_t seq, uint8_t len = sizeof(DATA))
@@ -185,7 +199,8 @@ static size_t dataSent() { return sentOfType(ENP_MSG_DATA).size(); }
 static void ackEverything()
 {
   onTransmit = [](const enp_packet_t &packet) {
-    if (packet.type == ENP_MSG_DATA) receive(ENP_MSG_ACK, packet.dest, SELF, packet.seq);
+    if (packet.type == ENP_MSG_DATA || packet.type == ENP_MSG_DATA_LARGE)
+      receive(ENP_MSG_ACK, packet.dest, SELF, packet.seq);
   };
 }
 
@@ -228,6 +243,7 @@ static void start(ESPNowProtocol &protocol)
   espNowPeers.clear();
   onTransmit = nullptr;
   received = 0;
+  lastReceived.clear();
   collisions = 0;
   deliveries.clear();
   afterDelivery = nullptr;
@@ -427,10 +443,186 @@ static void testOversizedPayloadIsRefused()
   ESPNowProtocol protocol;
   start(protocol);
 
-  uint8_t big[ENP_MAX_PAYLOAD + 1] = {};
+  uint8_t big[ENP_MAX_LARGE_PAYLOAD + 1] = {};
   CHECK(!protocol.sendReliable(PEER, 1, big, sizeof(big)));
   protocol.send(PEER, 1, big, sizeof(big));
   CHECK(sent.empty());
+}
+
+// --------------------------------------------------
+// Large messages
+// --------------------------------------------------
+
+static std::vector<uint8_t> pattern(size_t len)
+{
+  std::vector<uint8_t> result(len);
+  for (size_t i = 0; i < len; i++) result[i] = (uint8_t)(i * 7 + 1);
+  return result;
+}
+
+// A large message as it travels, built by hand to pin the format down.
+static std::vector<uint8_t> largeFrame(uint8_t seq, const std::vector<uint8_t> &payload)
+{
+  std::vector<uint8_t> frame = {5, PEER, SELF, 9, (uint8_t)payload.size(), seq};
+  frame.insert(frame.end(), payload.begin(), payload.end());
+  return frame;
+}
+
+static void testSmallMessagesKeepTheOriginalFormat()
+{
+  ESPNowProtocol protocol;
+  start(protocol);
+  protocol.enableLargeMessages(true);
+
+  std::vector<uint8_t> payload = pattern(32);
+  protocol.send(PEER, 9, payload.data(), 32);
+  protocol.sendReliable(PEER, 9, payload.data(), 5);
+  protocol.loop();
+
+  std::vector<uint8_t> full = {1, SELF, PEER, 9, 32};
+  full.insert(full.end(), payload.begin(), payload.end());
+  full.push_back(250);
+
+  std::vector<uint8_t> padded = {1, SELF, PEER, 9, 5};
+  padded.insert(padded.end(), payload.begin(), payload.begin() + 5);
+  padded.resize(37, 0);
+  padded.push_back(251);
+
+  CHECK(sent.size() >= 2);
+  CHECK(sent[0].bytes == full);
+  CHECK(sent[1].bytes == padded);
+}
+
+static void testLargeMessageIsSentAndReported()
+{
+  for (size_t len : {33, 100, 244})
+  {
+    ESPNowProtocol protocol;
+    start(protocol);
+    ackEverything();
+
+    std::vector<uint8_t> payload = pattern(len);
+    CHECK(protocol.sendReliable(PEER, 9, payload.data(), (uint8_t)len));
+    runFor(protocol, 5);
+
+    std::vector<uint8_t> expected = {5, SELF, PEER, 9, (uint8_t)len, 250};
+    expected.insert(expected.end(), payload.begin(), payload.end());
+
+    CHECK(!sent.empty() && sent[0].bytes == expected);
+    CHECK(sentOfType(ENP_MSG_DATA_LARGE).size() == 1);
+    CHECK(deliveries.size() == 1);
+    CHECK(deliveries.size() == 1 && deliveries[0].delivered && deliveries[0].data == payload);
+
+    sent.clear();
+    protocol.send(PEER, 9, payload.data(), (uint8_t)len);
+    // The heartbeat sent by loop() used sequence number 251.
+    expected[5] = 252;
+    CHECK(sent.size() == 1 && sent[0].bytes == expected);
+  }
+}
+
+static void testUnansweredLargeMessageFails()
+{
+  ESPNowProtocol protocol;
+  start(protocol);
+
+  std::vector<uint8_t> payload = pattern(244);
+  CHECK(protocol.sendReliable(PEER, 9, payload.data(), 244));
+  runFor(protocol, 1000);
+
+  CHECK(sentOfType(ENP_MSG_DATA_LARGE).size() == 4);
+  CHECK(deliveries.size() == 1);
+  CHECK(deliveries.size() == 1 && !deliveries[0].delivered && deliveries[0].data == payload);
+}
+
+static void testLargeMessagesAreIgnoredByDefault()
+{
+  ESPNowProtocol protocol;
+  start(protocol);
+
+  receiveBytes(macOf(PEER), largeFrame(1, pattern(100)));
+  CHECK(received == 0);
+  CHECK(sent.empty());
+
+  protocol.enableLargeMessages(true);
+  receiveBytes(macOf(PEER), largeFrame(1, pattern(100)));
+  CHECK(received == 1);
+
+  protocol.enableLargeMessages(false);
+  receiveBytes(macOf(PEER), largeFrame(2, pattern(100)));
+  CHECK(received == 1);
+}
+
+static void testLargeMessageIsReceivedOnce()
+{
+  ESPNowProtocol protocol;
+  start(protocol);
+  protocol.enableLargeMessages(true);
+
+  for (size_t len : {33, 244})
+  {
+    received = 0;
+    sent.clear();
+
+    receiveBytes(macOf(PEER), largeFrame(7, pattern(len)));
+    receiveBytes(macOf(PEER), largeFrame(7, pattern(len)));
+    CHECK(received == 1);
+    CHECK(lastReceived == pattern(len));
+
+    std::vector<enp_packet_t> acks = sentOfType(ENP_MSG_ACK);
+    CHECK(acks.size() == 2);
+    CHECK(!acks.empty() && acks[0].seq == 7 && acks[0].dest == PEER);
+    CHECK(!sent.empty() && sent[0].bytes.size() == 38);
+
+    // Only the last byte differs: not a retransmission.
+    std::vector<uint8_t> other = pattern(len);
+    other.back()++;
+    receiveBytes(macOf(PEER), largeFrame(7, other));
+    CHECK(received == 2);
+  }
+}
+
+static void testMalformedLargeMessagesAreIgnored()
+{
+  ESPNowProtocol protocol;
+  start(protocol);
+  protocol.enableLargeMessages(true);
+
+  std::vector<uint8_t> truncated = largeFrame(1, pattern(100));
+  truncated.pop_back();
+  receiveBytes(macOf(PEER), truncated);
+
+  std::vector<uint8_t> tooLong = largeFrame(2, pattern(100));
+  tooLong.push_back(0);
+  receiveBytes(macOf(PEER), tooLong);
+
+  // A short payload has to use the original format.
+  receiveBytes(macOf(PEER), largeFrame(3, pattern(32)));
+  receiveBytes(macOf(PEER), largeFrame(4, pattern(245)));
+  receiveBytes(macOf(PEER), {5});
+
+  CHECK(received == 0);
+  CHECK(sent.empty());
+}
+
+static void testLargeAndSmallMessagesShareTheQueue()
+{
+  ESPNowProtocol protocol;
+  start(protocol);
+  ackEverything();
+
+  std::vector<uint8_t> payload = pattern(244);
+  const uint8_t sizes[] = {244, 4, 100, 32, 33};
+  for (uint8_t len : sizes) CHECK(protocol.sendReliable(PEER, len, payload.data(), len));
+  CHECK(!protocol.sendReliable(PEER, 1, payload.data(), 244));
+  runFor(protocol, 20);
+
+  CHECK(deliveries.size() == 5);
+  for (size_t i = 0; i < deliveries.size(); i++)
+  {
+    CHECK(deliveries[i].delivered);
+    CHECK(deliveries[i].data == pattern(sizes[i]));
+  }
 }
 
 // --------------------------------------------------
@@ -889,6 +1081,14 @@ int main()
   RUN(testUnreachableDestinationIsRefused);
   RUN(testRemovedPeerDoesNotHoldUpTheQueue);
   RUN(testOversizedPayloadIsRefused);
+
+  RUN(testSmallMessagesKeepTheOriginalFormat);
+  RUN(testLargeMessageIsSentAndReported);
+  RUN(testUnansweredLargeMessageFails);
+  RUN(testLargeMessagesAreIgnoredByDefault);
+  RUN(testLargeMessageIsReceivedOnce);
+  RUN(testMalformedLargeMessagesAreIgnored);
+  RUN(testLargeAndSmallMessagesShareTheQueue);
 
   RUN(testDeliveredPacketsAreReportedInOrder);
   RUN(testAckIsOnlyReportedByLoop);

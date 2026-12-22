@@ -109,6 +109,7 @@ Low-latency, connectionless communication without Wi-Fi infrastructure.
 ## ✨ Features
 
 - Generic payload (no fixed protocol)
+- Messages of up to 244 bytes
 - Reliable communication with ACK and retry
 - Delivery callback (delivered or failed)
 - Internal message queue (non-blocking)
@@ -237,13 +238,44 @@ dest → target ID (255 = broadcast)
 ## Message Format
 Each packet contains:
 
-- type → DATA / ACK / HELLO / HEARTBEAT
+- type → DATA / ACK / HELLO / HEARTBEAT / DATA_LARGE
 - src → sender ID
 - dest → destination ID
 - id → user-defined message ID
 - len → payload size
-- payload → raw data (max 32 bytes)
+- payload → raw data (max 32 bytes, or 244 in a [large message](#large-messages))
 - seq → sequence number (reliability)
+
+## Large Messages
+
+`send()` and `sendReliable()` accept up to 244 bytes (`ENP_MAX_LARGE_PAYLOAD`).
+To receive messages larger than 32 bytes, the receiver has to enable them:
+
+```cpp
+void onData(uint8_t src, uint8_t id, const uint8_t *data, uint8_t len, int8_t rssi)
+{
+  uint8_t buffer[ENP_MAX_LARGE_PAYLOAD];
+  memcpy(buffer, data, len);
+}
+
+protocol.enableLargeMessages(true);
+protocol.onReceive(onData);
+```
+
+They are ignored by default, because a sketch written for 32 bytes may copy them
+into a buffer that is too small. Before enabling them, check the size of the
+buffers used in your `onReceive()` callback. The sender needs no extra call.
+
+| Payload | Who can receive it |
+| ------- | ------------------ |
+| Up to 32 bytes | Every node, including the ones running older versions |
+| 33 to 244 bytes | Nodes with a version that has `enableLargeMessages()`, after enabling it |
+
+A node that does not accept large messages ignores them and sends no ACK, so
+`sendReliable()` retries and `onDelivery()` reports the message as failed.
+
+A message is never split into several packets: 244 bytes is what fits in one
+ESP-NOW frame.
 
 ## Reliable Delivery
 
@@ -253,7 +285,7 @@ until the destination acknowledges it. The receiver delivers each packet to
 
 `sendReliable()` returns `false`, and does not queue the packet, when:
 
-- the payload is larger than 32 bytes
+- the payload is larger than 244 bytes
 - the queue already holds 5 packets
 - the destination is not a known online peer
 
@@ -283,7 +315,7 @@ The callback runs once for each queued packet, in the order they were queued:
 - `delivered` is `true` when the destination acknowledged the packet. A broadcast
   is considered acknowledged when the first node replies.
 - `delivered` is `false` when all retries went unanswered or the peer went
-  offline. In rare cases the packet did arrive, but every ACK was lost.
+  offline, and for a message over 32 bytes that the peer does not accept. In rare cases the packet did arrive, but every ACK was lost.
 
 `dest`, `id`, `data` and `len` are the ones passed to `sendReliable()`, so a failed
 packet can be sent again. The callback runs inside `protocol.loop()`, not in the
@@ -419,6 +451,7 @@ examples/
 ├── basic_sender
 ├── basic_receiver
 ├── delivery_status
+├── large_message
 ├── peer_status
 ├── addressing
 ├── broadcast
@@ -429,6 +462,7 @@ examples/
 ## Recommended starting points
 - `basic_sender` / `basic_receiver` → minimal usage
 - `delivery_status` → know if each message was delivered or failed
+- `large_message` → send more than 32 bytes at once
 - `peer_status` → know when a node goes online or offline
 - `auto_discovery` → automatic network formation
 - `network_monitor` → full diagnostics (RSSI + peers)
@@ -436,7 +470,7 @@ examples/
 ## Important Notes
 - ⚠️ `protocol.loop()` must run continuously
 - Do not use `delay()` in `loop()`: it delays retries and heartbeats. Use `millis()`, as the examples do
-- Maximum payload size: 32 bytes
+- Maximum payload size: 244 bytes. Above 32 bytes, the receiver must call `enableLargeMessages(true)`
 - `onReceive()` and `onCollision()` callbacks run in the Wi-Fi task: keep them short
 - Each device must have a unique nodeId
 
