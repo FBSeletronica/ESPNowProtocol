@@ -33,9 +33,12 @@ Link any related issues here (if applicable):
 ## Testing
 
 * [ ] All examples compile successfully
+* [ ] Library tests pass (`./extras/test/run.sh`)
 * [ ] Tested on ESP32
 * [ ] Tested on ESP32-C3 (if applicable)
 * [ ] Tested on ESP32-S2 (if applicable)
+* [ ] Tested on ESP32-S3 (if applicable)
+* [ ] Tested on ESP32-C6 (if applicable)
 
 ---
 

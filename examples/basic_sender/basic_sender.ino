@@ -2,7 +2,8 @@
  * Example: basic_sender
  *
  * Sends an integer value from node 1 to node 2 using reliable delivery.
- * Update the peer MAC address below so it matches the receiver device.
+ * Update the peer MAC address below so it matches the receiver device, which
+ * prints it when running basic_receiver.
  */
 
 #include <ESPNowProtocol.h>

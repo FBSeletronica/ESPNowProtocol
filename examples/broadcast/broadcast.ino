@@ -2,7 +2,8 @@
  * Example: broadcast
  *
  * Sends the same text payload to every nearby node using broadcast address
- * 255. The registered peers are still useful for direct messaging later.
+ * 255. The registered peers are still useful for direct messaging later. Upload
+ * auto_discovery to the other boards to see the text arrive.
  */
 
 #include <ESPNowProtocol.h>

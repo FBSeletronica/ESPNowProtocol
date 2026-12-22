@@ -4,7 +4,8 @@
  * Sends a counter from node 1 to node 2 and prints whether each message was
  * delivered or failed. Upload basic_receiver to node 2, then turn it off while
  * this example runs to see the failures.
- * Update the peer MAC address below so it matches the receiver device.
+ * Update the peer MAC address below so it matches the receiver device, which
+ * prints it when running basic_receiver.
  */
 
 #include <ESPNowProtocol.h>

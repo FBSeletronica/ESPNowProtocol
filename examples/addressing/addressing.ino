@@ -2,7 +2,8 @@
  * Example: addressing
  *
  * Demonstrates logical addressing by sending a random integer from node 1
- * directly to node 2. Replace the peer MAC address with the real target MAC.
+ * directly to node 2. Upload basic_receiver to node 2 and replace the peer MAC
+ * address below with the one it prints.
  */
 
 #include <ESPNowProtocol.h>
