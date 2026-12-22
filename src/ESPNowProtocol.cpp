@@ -306,11 +306,10 @@ void ESPNowProtocol::send(uint8_t dest, uint8_t id, const uint8_t *data, uint8_t
 
   memcpy(pkt.payload, data, len);
 
-  pkt.seq = seqCounter++;
-
   uint8_t mac[6];
   if (findPeerMac(dest, mac))
   {
+    pkt.seq = seqCounter++;
     esp_now_send(mac, (uint8_t *)&pkt, sizeof(pkt));
   }
 }
@@ -331,12 +330,15 @@ bool ESPNowProtocol::sendReliable(uint8_t dest, uint8_t id, const uint8_t *data,
 
   memcpy(pkt.payload, data, len);
 
-  pkt.seq = seqCounter++;
+  // Only a queued packet uses up a sequence number. Otherwise, refused calls
+  // could wrap the counter and make a new packet look like a retransmission.
+  pkt.seq = seqCounter;
 
   uint8_t mac[6];
 
   portENTER_CRITICAL(&stateMux);
   bool queued = findPeerMacLocked(dest, mac) && pushQueue(pkt);
+  if (queued) seqCounter++;
   portEXIT_CRITICAL(&stateMux);
 
   return queued;
