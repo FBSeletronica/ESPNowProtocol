@@ -109,6 +109,7 @@ Low-latency, connectionless communication without Wi-Fi infrastructure.
 
 - Generic payload (no fixed protocol)
 - Reliable communication with ACK and retry
+- Delivery callback (delivered or failed)
 - Internal message queue (non-blocking)
 - Addressing system (src/dest)
 - Multi-peer support
@@ -254,8 +255,31 @@ if (!protocol.sendReliable(2, 1, (uint8_t*)&value, sizeof(value)))
 }
 ```
 
-`true` means the packet was queued, not that it was delivered. A broadcast is
-considered acknowledged when the first node replies.
+`true` means the packet was queued, not that it was delivered. To know what
+happened to it, register a delivery callback:
+
+```cpp
+void onDelivery(uint8_t dest, uint8_t id, const uint8_t *data, uint8_t len, bool delivered)
+{
+  Serial.print("Message ");
+  Serial.print(id);
+  Serial.println(delivered ? " delivered" : " failed");
+}
+
+protocol.onDelivery(onDelivery);
+```
+
+The callback runs once for each queued packet, in the order they were queued:
+
+- `delivered` is `true` when the destination acknowledged the packet. A broadcast
+  is considered acknowledged when the first node replies.
+- `delivered` is `false` when all retries went unanswered or the peer went
+  offline. In rare cases the packet did arrive, but every ACK was lost.
+
+`dest`, `id`, `data` and `len` are the ones passed to `sendReliable()`, so a failed
+packet can be sent again. The callback runs inside `protocol.loop()`, not in the
+Wi-Fi task, so it can use `Serial` and call `sendReliable()`. It is not called for
+`send()`, nor when `sendReliable()` returns `false`.
 
 ## Auto Discovery
 
@@ -355,6 +379,7 @@ The library includes several examples:
 examples/
 ├── basic_sender
 ├── basic_receiver
+├── delivery_status
 ├── addressing
 ├── broadcast
 ├── auto_discovery
@@ -363,6 +388,7 @@ examples/
 
 ## Recommended starting points
 - `basic_sender` / `basic_receiver` → minimal usage
+- `delivery_status` → know if each message was delivered or failed
 - `auto_discovery` → automatic network formation
 - `network_monitor` → full diagnostics (RSSI + peers)
 

@@ -282,6 +282,9 @@ void ESPNowProtocol::enableAutoDiscovery(bool enable)
 
 void ESPNowProtocol::loop()
 {
+  // Report the last outcome first, so that the next packet can be sent below.
+  notifyDelivery();
+
   enp_packet_t pending;
   bool transmit = false;
   unsigned long now = millis();
@@ -291,7 +294,8 @@ void ESPNowProtocol::loop()
   {
     // Send the next queued reliable packet when no ACK is pending. The ACK can
     // arrive before esp_now_send() returns, so start waiting for it first.
-    if (popQueue(lastPacket))
+    // An outcome not reported yet still needs lastPacket.
+    if (!deliveryDone && popQueue(lastPacket))
     {
       pendingSeq = lastPacket.seq;
       waitingAck = true;
@@ -309,7 +313,7 @@ void ESPNowProtocol::loop()
     }
     else
     {
-      waitingAck = false;
+      finishPendingLocked(false);
     }
   }
 
@@ -379,8 +383,36 @@ void ESPNowProtocol::transmitPending(const enp_packet_t &pkt)
 
   // The peer went offline: drop the packet so it does not hold up the queue.
   portENTER_CRITICAL(&stateMux);
-  waitingAck = false;
+  finishPendingLocked(false);
   portEXIT_CRITICAL(&stateMux);
+}
+
+// --------------------------------------------------
+
+void ESPNowProtocol::finishPendingLocked(bool delivered)
+{
+  waitingAck = false;
+  deliveryDone = true;
+  deliveryResult = delivered;
+}
+
+// --------------------------------------------------
+
+void ESPNowProtocol::notifyDelivery()
+{
+  enp_packet_t pkt;
+
+  portENTER_CRITICAL(&stateMux);
+  bool done = deliveryDone;
+  bool delivered = deliveryResult;
+  if (done) pkt = lastPacket;
+  deliveryDone = false;
+  portEXIT_CRITICAL(&stateMux);
+
+  if (done && deliveryCallback)
+  {
+    deliveryCallback(pkt.dest, pkt.id, pkt.payload, pkt.len, delivered);
+  }
 }
 
 // --------------------------------------------------
@@ -442,6 +474,13 @@ bool ESPNowProtocol::sendReliable(uint8_t dest, uint8_t id, const uint8_t *data,
 void ESPNowProtocol::onReceive(enp_receive_cb_t cb)
 {
   receiveCallback = cb;
+}
+
+// --------------------------------------------------
+
+void ESPNowProtocol::onDelivery(enp_delivery_cb_t cb)
+{
+  deliveryCallback = cb;
 }
 
 // --------------------------------------------------
@@ -557,7 +596,7 @@ void ESPNowProtocol::handleReceive(const uint8_t *srcMac, const uint8_t *data, i
     if (pkt.type == ENP_MSG_ACK && waitingAck && pkt.seq == pendingSeq &&
         (lastPacket.dest == pkt.src || lastPacket.dest == 255))
     {
-      waitingAck = false;
+      finishPendingLocked(true);
     }
   }
 

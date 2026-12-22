@@ -62,6 +62,17 @@ typedef void (*enp_collision_cb_t)(
   const uint8_t *otherMac
 );
 
+// User callback invoked with the outcome of a packet queued by sendReliable().
+// dest, id, data and len are the ones given to sendReliable(). data is only
+// valid during the call.
+typedef void (*enp_delivery_cb_t)(
+  uint8_t dest,
+  uint8_t id,
+  const uint8_t *data,
+  uint8_t len,
+  bool delivered
+);
+
 class ESPNowProtocol {
 public:
   // Initializes Wi-Fi in station mode and prepares ESP-NOW callbacks/peers.
@@ -106,8 +117,16 @@ public:
   // Queues a packet for ACK-based delivery with automatic retry. Returns false
   // without queueing it when the payload is too long, the queue is full, or the
   // destination is not a known online peer. A true result means the packet was
-  // queued, not that it was delivered.
+  // queued, not that it was delivered: use onDelivery() to know that.
   bool sendReliable(uint8_t dest, uint8_t id, const uint8_t *data, uint8_t len);
+
+  // Registers a callback invoked once for each packet queued by sendReliable(),
+  // in the order they were queued. delivered is true when the destination
+  // acknowledged the packet (for a broadcast, when the first node did) and
+  // false when every retry went unanswered or the peer went offline. In rare
+  // cases a packet reported as false did arrive, but all its ACKs were lost.
+  // It runs inside loop(), so it can use Serial and call sendReliable().
+  void onDelivery(enp_delivery_cb_t cb);
 
   // Registers the application callback invoked for incoming data packets.
   // Retransmissions of a packet already delivered are not reported again.
@@ -159,6 +178,13 @@ private:
   // destination is no longer reachable.
   void transmitPending(const enp_packet_t &pkt);
 
+  // Ends the wait for an ACK and keeps the outcome for notifyDelivery(). Needs
+  // stateMux held.
+  void finishPendingLocked(bool delivered);
+
+  // Reports the outcome of the last reliable packet, if there is a new one.
+  void notifyDelivery();
+
   // Protects the state shared by loop() and the ESP-NOW receive callback, which
   // run in different tasks. Never held while calling ESP-NOW or user callbacks.
   portMUX_TYPE stateMux = portMUX_INITIALIZER_UNLOCKED;
@@ -168,6 +194,7 @@ private:
 
   enp_receive_cb_t receiveCallback = nullptr;
   enp_collision_cb_t collisionCallback = nullptr;
+  enp_delivery_cb_t deliveryCallback = nullptr;
 
   bool nodeIdCollision = false;
 
@@ -176,6 +203,10 @@ private:
   uint8_t pendingSeq = 0;
   unsigned long ackStartTime = 0;
   uint8_t retryCount = 0;
+
+  // Outcome of lastPacket, waiting to be reported by loop().
+  bool deliveryDone = false;
+  bool deliveryResult = false;
 
   enp_packet_t lastPacket;
 
