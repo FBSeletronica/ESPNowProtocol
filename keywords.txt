@@ -7,6 +7,7 @@ enp_packet_t	KEYWORD1
 enp_receive_cb_t	KEYWORD1
 enp_collision_cb_t	KEYWORD1
 enp_delivery_cb_t	KEYWORD1
+enp_peer_status_cb_t	KEYWORD1
 
 # Methods
 begin	KEYWORD2
@@ -16,6 +17,7 @@ addPeer	KEYWORD2
 removePeer	KEYWORD2
 getPeerCount	KEYWORD2
 getPeer	KEYWORD2
+onPeerStatus	KEYWORD2
 enableAutoDiscovery	KEYWORD2
 send	KEYWORD2
 sendReliable	KEYWORD2

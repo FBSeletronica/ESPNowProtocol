@@ -120,6 +120,22 @@ static void onDelivery(uint8_t dest, uint8_t id, const uint8_t *data, uint8_t le
   if (afterDelivery) afterDelivery(Delivery(deliveries.back()));
 }
 
+struct Status {
+  uint8_t id;
+  Mac mac;
+  bool online;
+};
+
+static std::vector<Status> statuses;
+static std::function<void(const Status &)> afterStatus;
+
+static void onPeerStatus(uint8_t id, const uint8_t *mac, bool online)
+{
+  checkNotCritical();
+  statuses.push_back(Status{id, toMac(mac), online});
+  if (afterStatus) afterStatus(Status(statuses.back()));
+}
+
 static void onCollision(uint8_t, const uint8_t *, const uint8_t *)
 {
   checkNotCritical();
@@ -215,12 +231,15 @@ static void start(ESPNowProtocol &protocol)
   collisions = 0;
   deliveries.clear();
   afterDelivery = nullptr;
+  statuses.clear();
+  afterStatus = nullptr;
 
   protocol.begin();
   protocol.setNodeId(SELF);
   protocol.onReceive(onData);
   protocol.onCollision(onCollision);
   protocol.onDelivery(onDelivery);
+  protocol.onPeerStatus(onPeerStatus);
   protocol.addPeer(PEER, macOf(PEER).data());
 }
 
@@ -666,6 +685,147 @@ static void testManualPeersAreNeverReplaced()
 }
 
 // --------------------------------------------------
+// Peer status callback
+// --------------------------------------------------
+
+static bool lastStatusIs(size_t count, uint8_t id, bool online)
+{
+  return statuses.size() == count && statuses.back().id == id &&
+         statuses.back().mac == macOf(id) && statuses.back().online == online;
+}
+
+static void testStatusChangesAreReportedOnce()
+{
+  ESPNowProtocol protocol;
+  start(protocol);
+
+  // addPeer() alone does not prove that the peer is there.
+  runFor(protocol, 1000);
+  CHECK(statuses.empty());
+
+  // Reported by loop(), not by the receive callback.
+  receive(ENP_MSG_HEARTBEAT, PEER, BROADCAST, 1);
+  CHECK(statuses.empty());
+  runFor(protocol, 10);
+  CHECK(lastStatusIs(1, PEER, true));
+
+  receive(ENP_MSG_HEARTBEAT, PEER, BROADCAST, 2);
+  runFor(protocol, 4900);
+  CHECK(statuses.size() == 1);
+
+  runFor(protocol, 6000);
+  CHECK(lastStatusIs(2, PEER, false));
+
+  receive(ENP_MSG_DATA, PEER, SELF, 3);
+  runFor(protocol, 10);
+  CHECK(lastStatusIs(3, PEER, true));
+}
+
+static void testPeerThatNeverAnswersIsReportedOffline()
+{
+  ESPNowProtocol protocol;
+  start(protocol);
+
+  runFor(protocol, 12000);
+  CHECK(lastStatusIs(1, PEER, false));
+}
+
+static void testDiscoveredPeerIsReportedOnline()
+{
+  ESPNowProtocol protocol;
+  start(protocol);
+  protocol.enableAutoDiscovery(true);
+
+  receive(ENP_MSG_HELLO, 5, BROADCAST, 1);
+  runFor(protocol, 10);
+  CHECK(lastStatusIs(1, 5, true));
+}
+
+static void testAddingTheSamePeerAgainReportsNothing()
+{
+  ESPNowProtocol protocol;
+  start(protocol);
+
+  receive(ENP_MSG_HEARTBEAT, PEER, BROADCAST, 1);
+  runFor(protocol, 10);
+  protocol.addPeer(PEER, macOf(PEER).data());
+  runFor(protocol, 10);
+  CHECK(lastStatusIs(1, PEER, true));
+
+  // An offline peer is only online again when it is heard.
+  runFor(protocol, 6000);
+  CHECK(lastStatusIs(2, PEER, false));
+  protocol.addPeer(PEER, macOf(PEER).data());
+  runFor(protocol, 6000);
+  CHECK(statuses.size() == 2);
+  receive(ENP_MSG_HEARTBEAT, PEER, BROADCAST, 2);
+  runFor(protocol, 10);
+  CHECK(lastStatusIs(3, PEER, true));
+
+  // Another device took over the id.
+  protocol.addPeer(PEER, macOf(9).data());
+  runFor(protocol, 10);
+  CHECK(statuses.size() == 3);
+  receiveFrom(macOf(9), ENP_MSG_HEARTBEAT, PEER, BROADCAST, 1);
+  runFor(protocol, 10);
+  CHECK(statuses.size() == 4 && statuses.back().online && statuses.back().mac == macOf(9));
+}
+
+static void testRemovedPeerHasNoStatus()
+{
+  ESPNowProtocol protocol;
+  start(protocol);
+
+  receive(ENP_MSG_HEARTBEAT, PEER, BROADCAST, 1);
+  runFor(protocol, 10);
+  protocol.removePeer(PEER);
+  runFor(protocol, 6000);
+  CHECK(statuses.size() == 1);
+}
+
+static void testLateStatusCallbackGetsCurrentStatus()
+{
+  ESPNowProtocol protocol;
+  start(protocol);
+  protocol.onPeerStatus(nullptr);
+  protocol.addPeer(3, macOf(3).data());
+
+  runFor(protocol, 6000);
+  receive(ENP_MSG_HEARTBEAT, 3, BROADCAST, 1);
+  runFor(protocol, 10);
+
+  protocol.onPeerStatus(onPeerStatus);
+  runFor(protocol, 10);
+  CHECK(statuses.size() == 2);
+  CHECK(statuses[0].id == PEER && !statuses[0].online);
+  CHECK(statuses[1].id == 3 && statuses[1].online);
+}
+
+static void testStatusCallbackCanChangePeersAndSend()
+{
+  ESPNowProtocol protocol;
+  start(protocol);
+  protocol.addPeer(3, macOf(3).data());
+  protocol.addPeer(4, macOf(4).data());
+
+  bool queued = false;
+  afterStatus = [&](const Status &status) {
+    if (status.online) queued = protocol.sendReliable(status.id, 1, DATA, sizeof(DATA));
+    else protocol.removePeer(status.id);
+  };
+
+  receive(ENP_MSG_HEARTBEAT, 4, BROADCAST, 1);
+  runFor(protocol, 10);
+  CHECK(lastStatusIs(1, 4, true));
+  CHECK(queued);
+
+  // Every peer is reported, although each report removes one from the table.
+  runFor(protocol, 6000);
+  CHECK(statuses.size() == 4);
+  CHECK(protocol.getPeerCount() == 0);
+}
+
+// --------------------------------------------------
 // Node id collisions
 // --------------------------------------------------
 
@@ -745,6 +905,14 @@ int main()
   RUN(testRemovePeer);
   RUN(testFullTableReplacesOldestOfflineDiscoveredPeer);
   RUN(testManualPeersAreNeverReplaced);
+
+  RUN(testStatusChangesAreReportedOnce);
+  RUN(testPeerThatNeverAnswersIsReportedOffline);
+  RUN(testDiscoveredPeerIsReportedOnline);
+  RUN(testAddingTheSamePeerAgainReportsNothing);
+  RUN(testRemovedPeerHasNoStatus);
+  RUN(testLateStatusCallbackGetsCurrentStatus);
+  RUN(testStatusCallbackCanChangePeersAndSend);
 
   RUN(testOwnIdCollision);
   RUN(testPeerIdCollision);
