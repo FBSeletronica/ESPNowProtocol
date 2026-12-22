@@ -301,17 +301,28 @@ are 0 and link quality reads 0%.
 
 ## Lifecycle Management
 
-The library automatically tracks device status:
+The library tracks up to 10 peers and marks each one as online or offline. A
+peer goes offline when nothing is received from it for 5 seconds, and comes back
+online with the next frame it sends.
 
-Peer online detection
-Heartbeat messages
-Peer timeout (offline detection)
+To list the known peers:
+```cpp
+enp_peer_t peer;
 
-Example output:
+for (int i = 0; protocol.getPeer(i, peer); i++)
+{
+  Serial.print(peer.id);
+  Serial.println(peer.active ? " online" : " offline");
+}
 ```
-[ENP] New peer: 23
-[ENP] Peer offline: 23
-```
+
+`getPeerCount()` returns how many peers are known, and `removePeer(id)` forgets
+one of them.
+
+When the table is full, a newly discovered node takes the place of the
+discovered peer that has been offline the longest. Peers registered with
+`addPeer()` are never replaced automatically. Calling `addPeer()` again with the
+same id updates its MAC address.
 
 ## Link Diagnostics
 

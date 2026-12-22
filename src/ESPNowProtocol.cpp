@@ -58,15 +58,11 @@ bool ESPNowProtocol::findPeerMacLocked(uint8_t id, uint8_t *mac)
     return true;
   }
 
-  for (int i = 0; i < peerCount; i++)
-  {
-    if (peers[i].id == id && peers[i].active)
-    {
-      memcpy(mac, peers[i].mac, 6);
-      return true;
-    }
-  }
-  return false;
+  int index = findPeerIndexLocked(id);
+  if (index < 0 || !peers[index].active) return false;
+
+  memcpy(mac, peers[index].mac, 6);
+  return true;
 }
 
 bool ESPNowProtocol::findPeerMac(uint8_t id, uint8_t *mac)
@@ -82,14 +78,12 @@ bool ESPNowProtocol::findPeerMac(uint8_t id, uint8_t *mac)
 
 int8_t ESPNowProtocol::getPeerRSSI(uint8_t id)
 {
-  for (int i = 0; i < peerCount; i++)
-  {
-    if (peers[i].id == id)
-    {
-      return peers[i].rssi;
-    }
-  }
-  return 0;
+  portENTER_CRITICAL(&stateMux);
+  int index = findPeerIndexLocked(id);
+  int8_t rssi = (index >= 0) ? peers[index].rssi : 0;
+  portEXIT_CRITICAL(&stateMux);
+
+  return rssi;
 }
 
 // --------------------------------------------------
@@ -155,27 +149,126 @@ void ESPNowProtocol::setNodeId(uint8_t id)
 bool ESPNowProtocol::addPeer(uint8_t id, const uint8_t *mac)
 {
   unsigned long now = millis();
-  bool added = false;
+  uint8_t oldMac[6];
+  bool releaseMac = false;
 
   portENTER_CRITICAL(&stateMux);
-  if (peerCount < ENP_MAX_PEERS)
+  int index = findPeerIndexLocked(id);
+  enp_peer_t *peer = nullptr;
+
+  if (index >= 0)
   {
-    enp_peer_t &peer = peers[peerCount];
+    peer = &peers[index];
+    memcpy(oldMac, peer->mac, 6);
+    releaseMac = true;
+  }
+  else
+  {
+    peer = allocatePeerLocked(oldMac, releaseMac);
+  }
 
-    peer = {};
-    peer.id = id;
-    memcpy(peer.mac, mac, 6);
-    peer.lastSeen = now;
-    peer.active = true;
-
-    peerCount++;
-    added = true;
+  if (peer)
+  {
+    *peer = {};
+    peer->id = id;
+    memcpy(peer->mac, mac, 6);
+    peer->lastSeen = now;
+    peer->active = true;
   }
   portEXIT_CRITICAL(&stateMux);
 
-  if (added) ensureEspNowPeer(mac);
+  if (!peer) return false;
 
-  return added;
+  if (releaseMac) releaseEspNowPeer(oldMac);
+  ensureEspNowPeer(mac);
+
+  return true;
+}
+
+// --------------------------------------------------
+
+bool ESPNowProtocol::removePeer(uint8_t id)
+{
+  uint8_t mac[6];
+
+  portENTER_CRITICAL(&stateMux);
+  int index = findPeerIndexLocked(id);
+
+  if (index >= 0)
+  {
+    memcpy(mac, peers[index].mac, 6);
+
+    for (int i = index; i < peerCount - 1; i++)
+    {
+      peers[i] = peers[i + 1];
+    }
+    peerCount--;
+  }
+  portEXIT_CRITICAL(&stateMux);
+
+  if (index < 0) return false;
+
+  releaseEspNowPeer(mac);
+
+  return true;
+}
+
+// --------------------------------------------------
+
+uint8_t ESPNowProtocol::getPeerCount()
+{
+  return peerCount;
+}
+
+// --------------------------------------------------
+
+bool ESPNowProtocol::getPeer(uint8_t index, enp_peer_t &peer)
+{
+  portENTER_CRITICAL(&stateMux);
+  bool found = index < peerCount;
+  if (found) peer = peers[index];
+  portEXIT_CRITICAL(&stateMux);
+
+  return found;
+}
+
+// --------------------------------------------------
+
+int ESPNowProtocol::findPeerIndexLocked(uint8_t id)
+{
+  for (int i = 0; i < peerCount; i++)
+  {
+    if (peers[i].id == id) return i;
+  }
+  return -1;
+}
+
+// --------------------------------------------------
+
+enp_peer_t *ESPNowProtocol::allocatePeerLocked(uint8_t *evictedMac, bool &evicted)
+{
+  if (peerCount < ENP_MAX_PEERS) return &peers[peerCount++];
+
+  unsigned long now = millis();
+  enp_peer_t *oldest = nullptr;
+
+  for (int i = 0; i < peerCount; i++)
+  {
+    if (peers[i].active || !peers[i].discovered) continue;
+
+    if (!oldest || now - peers[i].lastSeen > now - oldest->lastSeen)
+    {
+      oldest = &peers[i];
+    }
+  }
+
+  if (oldest)
+  {
+    memcpy(evictedMac, oldest->mac, 6);
+    evicted = true;
+  }
+
+  return oldest;
 }
 
 // --------------------------------------------------
@@ -398,21 +491,12 @@ void ESPNowProtocol::handleReceive(const uint8_t *srcMac, const uint8_t *data, i
   bool conflict = false;
   bool notifyConflict = false;
   bool registerMac = false;
-  bool replacedMac = false;
+  bool releaseMac = false;
   uint8_t knownMac[6];
 
   portENTER_CRITICAL(&stateMux);
 
-  int peerIndex = -1;
-
-  for (int i = 0; i < peerCount; i++)
-  {
-    if (peers[i].id == pkt.src)
-    {
-      peerIndex = i;
-      break;
-    }
-  }
+  int peerIndex = findPeerIndexLocked(pkt.src);
 
   // Check whether the sender's MAC matches the known one.
   if (peerIndex >= 0 && memcmp(peers[peerIndex].mac, srcMac, 6) != 0)
@@ -434,7 +518,7 @@ void ESPNowProtocol::handleReceive(const uint8_t *srcMac, const uint8_t *data, i
     {
       // The previous device went offline: accept the new MAC for this id.
       memcpy(peer.mac, srcMac, 6);
-      replacedMac = true;
+      releaseMac = true;
       registerMac = true;
     }
   }
@@ -448,21 +532,24 @@ void ESPNowProtocol::handleReceive(const uint8_t *srcMac, const uint8_t *data, i
       peers[peerIndex].active = true;
       peers[peerIndex].rssi = rssi;
     }
-    else if (pkt.type == ENP_MSG_HELLO && autoDiscovery && peerCount < ENP_MAX_PEERS)
+    else if (pkt.type == ENP_MSG_HELLO && autoDiscovery)
     {
       // New peers are only learned from HELLO frames, and only while auto
       // discovery is enabled.
-      enp_peer_t &peer = peers[peerCount];
+      enp_peer_t *peer = allocatePeerLocked(knownMac, releaseMac);
 
-      peer = {};
-      peer.id = pkt.src;
-      memcpy(peer.mac, srcMac, 6);
-      peer.lastSeen = now;
-      peer.active = true;
-      peer.rssi = rssi;
+      if (peer)
+      {
+        *peer = {};
+        peer->id = pkt.src;
+        memcpy(peer->mac, srcMac, 6);
+        peer->lastSeen = now;
+        peer->active = true;
+        peer->rssi = rssi;
+        peer->discovered = true;
 
-      peerCount++;
-      registerMac = true;
+        registerMac = true;
+      }
     }
 
     // Clear the retry state when the expected ACK arrives. For a broadcast,
@@ -476,7 +563,7 @@ void ESPNowProtocol::handleReceive(const uint8_t *srcMac, const uint8_t *data, i
 
   portEXIT_CRITICAL(&stateMux);
 
-  if (replacedMac) esp_now_del_peer(knownMac);
+  if (releaseMac) releaseEspNowPeer(knownMac);
   if (registerMac) ensureEspNowPeer(srcMac);
 
   if (conflict)
@@ -549,6 +636,22 @@ bool ESPNowProtocol::isDuplicate(const uint8_t *srcMac, const enp_packet_t &pkt)
 
 // --------------------------------------------------
 
+void ESPNowProtocol::releaseEspNowPeer(const uint8_t *mac)
+{
+  bool inUse = false;
+
+  portENTER_CRITICAL(&stateMux);
+  for (int i = 0; i < peerCount; i++)
+  {
+    inUse = inUse || memcmp(peers[i].mac, mac, 6) == 0;
+  }
+  portEXIT_CRITICAL(&stateMux);
+
+  if (!inUse) esp_now_del_peer(mac);
+}
+
+// --------------------------------------------------
+
 void ESPNowProtocol::ensureEspNowPeer(const uint8_t *mac)
 {
   if (esp_now_is_peer_exist(mac)) return;
@@ -582,27 +685,28 @@ void ESPNowProtocol::reportOwnCollision(const uint8_t *otherMac)
 
 bool ESPNowProtocol::hasCollision()
 {
-  if (nodeIdCollision) return true;
+  portENTER_CRITICAL(&stateMux);
+  bool collision = nodeIdCollision;
 
   for (int i = 0; i < peerCount; i++)
   {
-    if (peers[i].collision) return true;
+    collision = collision || peers[i].collision;
   }
-  return false;
+  portEXIT_CRITICAL(&stateMux);
+
+  return collision;
 }
 
 // --------------------------------------------------
 
 bool ESPNowProtocol::hasPeerCollision(uint8_t id)
 {
-  for (int i = 0; i < peerCount; i++)
-  {
-    if (peers[i].id == id)
-    {
-      return peers[i].collision;
-    }
-  }
-  return false;
+  portENTER_CRITICAL(&stateMux);
+  int index = findPeerIndexLocked(id);
+  bool collision = (index >= 0) && peers[index].collision;
+  portEXIT_CRITICAL(&stateMux);
+
+  return collision;
 }
 
 // --------------------------------------------------
