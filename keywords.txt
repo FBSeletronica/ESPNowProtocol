@@ -1,0 +1,32 @@
+# Syntax coloring for the Arduino IDE. Fields are separated by a single tab.
+
+# Classes and types
+ESPNowProtocol	KEYWORD1
+enp_peer_t	KEYWORD1
+enp_packet_t	KEYWORD1
+enp_receive_cb_t	KEYWORD1
+enp_collision_cb_t	KEYWORD1
+
+# Methods
+begin	KEYWORD2
+loop	KEYWORD2
+setNodeId	KEYWORD2
+addPeer	KEYWORD2
+removePeer	KEYWORD2
+getPeerCount	KEYWORD2
+getPeer	KEYWORD2
+enableAutoDiscovery	KEYWORD2
+send	KEYWORD2
+sendReliable	KEYWORD2
+onReceive	KEYWORD2
+getPeerRSSI	KEYWORD2
+getLinkQuality	KEYWORD2
+hasCollision	KEYWORD2
+hasPeerCollision	KEYWORD2
+hasNodeIdCollision	KEYWORD2
+clearCollisions	KEYWORD2
+onCollision	KEYWORD2
+
+# Constants
+ENP_MAX_PEERS	LITERAL1
+ENP_MAX_PAYLOAD	LITERAL1

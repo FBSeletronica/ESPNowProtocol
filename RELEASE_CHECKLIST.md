@@ -15,6 +15,7 @@ Before creating a new release, follow this checklist:
 ### 2. Test the Library
 
 * [ ] All examples compile successfully
+* [ ] Library tests pass (`./extras/test/run.sh`)
 * [ ] Tested on target boards (ESP32 / C3 / S2 if applicable)
 * [ ] No breaking changes without documentation
 
@@ -39,7 +40,7 @@ version=1.0.0
 ### 4. Run Arduino Lint
 
 ```bash
-arduino-lint --compliance strict --library-manager submit
+arduino-lint --compliance strict --library-manager update
 ```
 
 * [ ] No errors
@@ -49,6 +50,7 @@ arduino-lint --compliance strict --library-manager submit
 
 ### 5. Update Documentation
 
+* [ ] CHANGELOG updated, with behavior changes first
 * [ ] README updated (if needed)
 * [ ] Examples updated (if needed)
 
@@ -57,11 +59,11 @@ arduino-lint --compliance strict --library-manager submit
 ### 6. Create Git Tag
 
 ```bash
-git tag 1.0.0
-git push origin 1.0.0
+git tag v1.0.0
+git push origin v1.0.0
 ```
 
-* [ ] Tag matches `library.properties` version
+* [ ] Tag is `v` plus the `library.properties` version (`version=1.0.0` → `v1.0.0`)
 
 ---
 
@@ -110,7 +112,7 @@ Develop and test your changes as usual.
 
 ### 2. Update the version
 
-Edit the `library.properties` file:
+Edit the `library.properties` file and add the release notes to `CHANGELOG.md`:
 
 ```ini id="nqmh9q"
 version=1.0.1
@@ -125,7 +127,7 @@ version=1.0.1
 Run Arduino Lint:
 
 ```bash id="gq4s6p"
-arduino-lint --compliance strict --library-manager submit
+arduino-lint --compliance strict --library-manager update
 ```
 
 Make sure there are no errors.
@@ -135,7 +137,7 @@ Make sure there are no errors.
 ### 4. Commit the version update
 
 ```bash id="x3d67g"
-git add library.properties
+git add library.properties CHANGELOG.md
 git commit -m "chore: bump version to 1.0.1"
 ```
 
@@ -144,9 +146,9 @@ git commit -m "chore: bump version to 1.0.1"
 ### 5. Create a Git tag
 
 ```bash id="0f02sf"
-git tag 1.0.1
+git tag v1.0.1
 git push origin main
-git push origin 1.0.1
+git push origin v1.0.1
 ```
 
 ---
@@ -165,7 +167,7 @@ This usually takes a few hours.
 
 ## Important Rules
 
-* The version in `library.properties` must match the Git tag
+* The Git tag must be `v` plus the version in `library.properties`
 * Versions must always increase (no duplicates)
 * The library must remain compliant with Arduino standards
 * Invalid releases will be ignored by the indexer
