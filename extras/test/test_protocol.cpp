@@ -103,6 +103,23 @@ static void onData(uint8_t, uint8_t, const uint8_t *, uint8_t, int8_t)
   received++;
 }
 
+struct Delivery {
+  uint8_t dest;
+  uint8_t id;
+  std::vector<uint8_t> data;
+  bool delivered;
+};
+
+static std::vector<Delivery> deliveries;
+static std::function<void(const Delivery &)> afterDelivery;
+
+static void onDelivery(uint8_t dest, uint8_t id, const uint8_t *data, uint8_t len, bool delivered)
+{
+  checkNotCritical();
+  deliveries.push_back(Delivery{dest, id, std::vector<uint8_t>(data, data + len), delivered});
+  if (afterDelivery) afterDelivery(Delivery(deliveries.back()));
+}
+
 static void onCollision(uint8_t, const uint8_t *, const uint8_t *)
 {
   checkNotCritical();
@@ -196,11 +213,14 @@ static void start(ESPNowProtocol &protocol)
   onTransmit = nullptr;
   received = 0;
   collisions = 0;
+  deliveries.clear();
+  afterDelivery = nullptr;
 
   protocol.begin();
   protocol.setNodeId(SELF);
   protocol.onReceive(onData);
   protocol.onCollision(onCollision);
+  protocol.onDelivery(onDelivery);
   protocol.addPeer(PEER, macOf(PEER).data());
 }
 
@@ -395,6 +415,130 @@ static void testOversizedPayloadIsRefused()
 }
 
 // --------------------------------------------------
+// Delivery callback
+// --------------------------------------------------
+
+static void testDeliveredPacketsAreReportedInOrder()
+{
+  ESPNowProtocol protocol;
+  start(protocol);
+  ackEverything();
+
+  for (int i = 0; i < 5; i++) protocol.sendReliable(PEER, i, DATA, i);
+  CHECK(deliveries.empty());
+  runFor(protocol, 10);
+
+  CHECK(deliveries.size() == 5);
+  for (size_t i = 0; i < deliveries.size(); i++)
+  {
+    CHECK(deliveries[i].delivered);
+    CHECK(deliveries[i].dest == PEER);
+    CHECK(deliveries[i].id == i);
+    CHECK(deliveries[i].data == std::vector<uint8_t>(DATA, DATA + i));
+  }
+}
+
+static void testAckIsOnlyReportedByLoop()
+{
+  ESPNowProtocol protocol;
+  start(protocol);
+
+  protocol.sendReliable(PEER, 1, DATA, sizeof(DATA));
+  runFor(protocol, 1);
+  uint8_t seq = sentOfType(ENP_MSG_DATA).at(0).seq;
+
+  // The ACK comes in the Wi-Fi task, where the callback must not run.
+  receive(ENP_MSG_ACK, PEER, SELF, seq);
+  receive(ENP_MSG_ACK, PEER, SELF, seq);
+  CHECK(deliveries.empty());
+
+  runFor(protocol, 1000);
+  CHECK(deliveries.size() == 1);
+  CHECK(!deliveries.empty() && deliveries[0].delivered);
+}
+
+static void testUnansweredPacketIsReportedAsFailedOnce()
+{
+  ESPNowProtocol protocol;
+  start(protocol);
+
+  protocol.sendReliable(PEER, 7, DATA, sizeof(DATA));
+  runFor(protocol, 350);
+  CHECK(dataSent() == 4);
+  CHECK(deliveries.empty());
+
+  runFor(protocol, 150);
+  CHECK(deliveries.size() == 1);
+  CHECK(!deliveries.empty() && !deliveries[0].delivered && deliveries[0].id == 7);
+
+  // An ACK that comes too late changes nothing.
+  receive(ENP_MSG_ACK, PEER, SELF, sentOfType(ENP_MSG_DATA).at(0).seq);
+  runFor(protocol, 500);
+  CHECK(deliveries.size() == 1);
+}
+
+static void testRemovedPeerIsReportedAsFailed()
+{
+  ESPNowProtocol protocol;
+  start(protocol);
+
+  protocol.sendReliable(PEER, 1, DATA, sizeof(DATA));
+  protocol.sendReliable(PEER, 2, DATA, sizeof(DATA));
+  protocol.removePeer(PEER);
+  runFor(protocol, 10);
+
+  CHECK(dataSent() == 0);
+  CHECK(deliveries.size() == 2);
+  for (size_t i = 0; i < deliveries.size(); i++) CHECK(!deliveries[i].delivered);
+}
+
+static void testRefusedAndUnreliablePacketsAreNotReported()
+{
+  ESPNowProtocol protocol;
+  start(protocol);
+  ackEverything();
+
+  protocol.send(PEER, 1, DATA, sizeof(DATA));
+  CHECK(!protocol.sendReliable(77, 1, DATA, sizeof(DATA)));
+  runFor(protocol, 1000);
+  CHECK(deliveries.empty());
+}
+
+static void testFailedPacketCanBeSentAgainFromTheCallback()
+{
+  ESPNowProtocol protocol;
+  start(protocol);
+
+  afterDelivery = [&](const Delivery &delivery) {
+    if (delivery.delivered) return;
+    ackEverything();
+    CHECK(protocol.sendReliable(delivery.dest, delivery.id, delivery.data.data(), delivery.data.size()));
+  };
+
+  protocol.sendReliable(PEER, 3, DATA, sizeof(DATA));
+  runFor(protocol, 1000);
+
+  CHECK(deliveries.size() == 2);
+  if (deliveries.size() != 2) return;
+  CHECK(!deliveries[0].delivered);
+  CHECK(deliveries[1].delivered);
+  CHECK(deliveries[1].id == 3);
+  CHECK(deliveries[1].data == deliveries[0].data);
+}
+
+static void testDeliveryCallbackIsOptional()
+{
+  ESPNowProtocol protocol;
+  start(protocol);
+  protocol.onDelivery(nullptr);
+  ackEverything();
+
+  for (int i = 0; i < 5; i++) protocol.sendReliable(PEER, i, DATA, sizeof(DATA));
+  runFor(protocol, 10);
+  CHECK(dataSent() == 5);
+}
+
+// --------------------------------------------------
 // Peers and discovery
 // --------------------------------------------------
 
@@ -585,6 +729,14 @@ int main()
   RUN(testUnreachableDestinationIsRefused);
   RUN(testRemovedPeerDoesNotHoldUpTheQueue);
   RUN(testOversizedPayloadIsRefused);
+
+  RUN(testDeliveredPacketsAreReportedInOrder);
+  RUN(testAckIsOnlyReportedByLoop);
+  RUN(testUnansweredPacketIsReportedAsFailedOnce);
+  RUN(testRemovedPeerIsReportedAsFailed);
+  RUN(testRefusedAndUnreliablePacketsAreNotReported);
+  RUN(testFailedPacketCanBeSentAgainFromTheCallback);
+  RUN(testDeliveryCallbackIsOptional);
 
   RUN(testAnyFrameKeepsPeerOnline);
   RUN(testAutoDiscoverySwitch);
