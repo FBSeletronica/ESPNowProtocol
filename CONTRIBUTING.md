@@ -43,7 +43,7 @@ Before submitting a Pull Request:
 * Run Arduino Lint:
 
 ```
-arduino-lint --compliance strict --library-manager submit
+arduino-lint --compliance strict --library-manager update
 ```
 
 ---
@@ -102,14 +102,14 @@ When a new version is ready, the maintainer will:
 2. Run Arduino Lint:
 
 ```
-arduino-lint --compliance strict --library-manager submit
+arduino-lint --compliance strict --library-manager update
 ```
 
 3. Create a Git tag:
 
 ```
-git tag 1.0.0
-git push origin 1.0.0
+git tag v1.0.0
+git push origin v1.0.0
 ```
 
 4. Create a release on GitHub (optional but recommended)

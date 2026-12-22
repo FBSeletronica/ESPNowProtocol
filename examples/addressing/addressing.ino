@@ -24,16 +24,25 @@ void setup()
   protocol.addPeer(2, peer);
 }
 
+unsigned long lastSend = 0;
+
 void loop()
 {
   // Keep the protocol state machine running.
   protocol.loop();
 
-  int value = random(0, 100);
+  // Send every 2 seconds without blocking protocol.loop().
+  if (millis() - lastSend > 2000)
+  {
+    lastSend = millis();
 
-  // The logical destination is node 2, regardless of the physical MAC.
-  Serial.println("Sending to node 2");
-  protocol.sendReliable(2, 1, (uint8_t*)&value, sizeof(value));
+    int value = random(0, 100);
 
-  delay(2000);
+    // The logical destination is node 2, regardless of the physical MAC.
+    Serial.println("Sending to node 2");
+    if (!protocol.sendReliable(2, 1, (uint8_t*)&value, sizeof(value)))
+    {
+      Serial.println("Not sent: node 2 is offline or the queue is full");
+    }
+  }
 }

@@ -175,12 +175,19 @@ void setup()
   protocol.addPeer(2, peer);
 }
 
+unsigned long lastSend = 0;
+
 void loop()
 {
   protocol.loop();
 
-  int value = 42;
-  protocol.sendReliable(2, 1, (uint8_t*)&value, sizeof(value));
+  if (millis() - lastSend > 1000)
+  {
+    lastSend = millis();
+
+    int value = 42;
+    protocol.sendReliable(2, 1, (uint8_t*)&value, sizeof(value));
+  }
 }
 ```
 ### Receiver
@@ -394,7 +401,7 @@ examples/
 
 ## Important Notes
 - ⚠️ `protocol.loop()` must run continuously
-- Avoid long blocking delays
+- Do not use `delay()` in `loop()`: it delays retries and heartbeats. Use `millis()`, as the examples do
 - Maximum payload size: 32 bytes
 - `onReceive()` and `onCollision()` callbacks run in the Wi-Fi task: keep them short
 - Each device must have a unique nodeId
